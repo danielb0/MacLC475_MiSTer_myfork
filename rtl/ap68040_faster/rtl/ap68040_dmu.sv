@@ -105,7 +105,12 @@ module ap68040_dmu
 	// at the last beat and goes idle; while it waits, other accesses that
 	// hit in the cache go on ("other IU accesses that hit in the cache are
 	// supplied data").  0: off (the answer at the last beat).
-	parameter bit          EARLY_LD = 1
+	parameter bit          EARLY_LD = 1,
+	// ... and while that fill finishes, a later load of the same line is
+	// answered from the line read buffer once the long words it needs have
+	// arrived (4.6.1: the buffer's data is available to the IU as it
+	// arrives), not after the install.  0: off (it waits for the install).
+	parameter bit          LB_LD = 1
 )
 (
 	input  logic        clk,
@@ -894,6 +899,13 @@ logic  [1:0] e_ig;                // ... and the clocks after its install settle
 // crosses a line -- waits until the install's tag and data writes have
 // landed (the clock after it, e_ig), then hits on the fast path as before
 wire         e_fset = e_early || e_ig != 2'd0;
+// LB_LD: the line being filled after its load's early answer, by that
+// load's logical line and privilege (a plain data access): a later load of
+// the same logical line in the same space is in the same page, so it has
+// the same translation and cache mode, whatever DC1's lookup saw
+logic [27:0] lb_va;
+logic        lb_s, lb_ok;
+logic  [2:0] lb_fc;
 logic        e_kill;              // the DC2 job's uop was discarded
 logic        sp_job;              // the DC2 job is a fast split read
 logic        sp_dw;               // a write to the next set while its
@@ -1175,6 +1187,9 @@ wire  [3:0] fill_last  = {1'b0, e_va[3:0]} + {1'b0, e_n} - 4'd1;
 wire  [3:0] fill_need  = ((4'b1111 << e_va[3:2]) & (4'b1111 >> (2'd3 - fill_last[3:2])));
 wire        fill_late_ok = (m2.r.mem == M_ST) ? (bo_got != 4'd0)
                                               : ((fill_need & ~bo_got) == 4'd0);
+// LB_LD: the long words DC2's load needs (one line: not split)
+wire  [3:0] lb_last = m2.r.a[3:0] + {1'b0, nbytes(m2.r.msz)} - 4'd1;
+wire  [3:0] lb_need = ((4'b1111 << m2.r.a[3:2]) & (4'b1111 >> (2'd3 - lb_last[3:2])));
 
 //--------------------------------------------------------------------------
 // BIU request from the engine's bus step
@@ -1214,7 +1229,15 @@ end
 assign m1_go2 = DC1_SPLIT && m1.v && (m1.mem == M_LD || m1.mem == M_ST) && m1_split && !m1.lock && !m1.pastc &&
                 (m1.ack == 2'd0) && (m1.a[CSH:4] != '1) && dc_en && !m1_n &&
                 !m1_stale && !steal && !steal_q && !sn_frz && e_idleq;
-assign dm_hold1 = m1_go2 || sn_frz || steal || steal_q || (m1.v && m1_stale) ||
+// LB_LD: a load of the line being filled goes on to DC2 although its
+// lookup is stale (the install is still to come): DC2 answers it from the
+// line buffer.  Its lookup is marked spent there (x.ok 0), so should the
+// buffer not answer it, its engine job looks again (E_S_XL) after the
+// install, as for a lookup an install overtook.
+wire lb_adv1 = LB_LD && e_early && lb_ok && m1.v && m1.mem == M_LD && m1.msz != SZ_Q && !m1_split &&
+               m1.fc == lb_fc && m1.ack == 2'd0 && !m1.lock && !m1.pastc &&
+               m1.smode == lb_s && m1.a[31:4] == lb_va;
+assign dm_hold1 = m1_go2 || sn_frz || steal || steal_q || (m1.v && m1_stale && !lb_adv1) ||
                   (e_st != E_IDLE && e_st != E_W_START &&
                    e_st != E_W_PART && e_st != E_W_DONE && !e_busq);
 
@@ -1408,6 +1431,7 @@ always_ff @(posedge clk) begin
 			m2.x1    <= '0;
 			m2.pre   <= 1'b0;
 			m2.m16a  <= m1.v && (m16_alone || m16_ld_out) && (m1.mem == M_ST) && (m1.msz == SZ_Q);
+			if (lb_adv1 && m1_stale) m2.x.ok <= 1'b0;
 			m2.fast  <= m1_fast && !m1_stale && !(dw && dw_src != 2'd0 && dw_set == m1.a[CSH:4]) &&
 			            e_idleq;
 			// (a store reads nothing: the copy's state does not matter; its
@@ -2619,6 +2643,23 @@ always_ff @(posedge clk) begin
 			end
 		end
 		E_BUS_W: begin
+			// LB_LD: a load in DC2 of the line still being filled after its
+			// first load's early answer is answered from the beats already
+			// in the line buffer (bo_line, bo_got).  Not with a store older
+			// than it in EX or WB (those wait for the engine and are not in
+			// the buffer), a fill that has met an error or TCI so far, a
+			// victim still to push, or a snoop in progress.
+			if (LB_LD && e_early && lb_ok && fv == 2'd0 && !bo_err && !bo_tci && !sn_frz &&
+			    m2.r.v && m2.r.mem == M_LD && m2.r.msz != SZ_Q && !m2.split && !m2_ph2 &&
+			    !e_job && !e_dc2_done && !kill_now &&
+			    m2.r.fc == lb_fc && m2.r.ack == 2'd0 && !m2.r.lock && !m2.r.pastc &&
+			    m2.r.smode == lb_s && m2.r.a[31:4] == lb_va &&
+			    !(m3.r.v && m3.r.mem != M_LD) && !(m4.r.v && m4.r.mem != M_LD) &&
+			    ((lb_need & ~bo_got) == 4'd0)) begin
+				e_ldata    <= take(bo_line, m2.r.a[3:0], nbytes(m2.r.msz));
+				e_flt      <= 1'b0;
+				e_dc2_done <= 1'b1;
+			end
 			if (bo_cancel && !b_gnt && !bo_ingnt) begin
 				// not on the bus yet (the snooped master has it): dropped
 				bo_cancel <= 1'b0;
@@ -2665,6 +2706,10 @@ always_ff @(posedge clk) begin
 					e_job      <= 1'b0;
 					e_dc2_done <= 1'b1;
 					e_early    <= 1'b1;
+					lb_va      <= e_va[31:4];
+					lb_s       <= m2.r.smode;
+					lb_fc      <= m2.r.fc;
+					lb_ok      <= (fc_tt(m2.r.fc) == TT_NORMAL) && (m2.r.ack == 2'd0) && !m2.r.lock && !m2.r.pastc;
 					// the victim has been read (fv done, or before the bus on
 					// E_FILL's path): the engine gives the cache's read ports
 					// back, so DC1 is not held for the rest of the line

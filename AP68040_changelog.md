@@ -675,3 +675,84 @@ LC 475's RAM timing; the estimate noted above is 10 (4-2-2-2).
   mmu, profile; memsweep seeds 1-180 (1,080 runs) pass. A planted fault
   (the answer without the arriving beat) fails 48 of 48 runs. Not yet on
   the board.
+
+## 26. A jump turns the front end round from AG
+
+- **Documented:** MC68040UM 10-20/10-21: JMP and JSR (An) take 2L + 1,
+  (d16,An) 3L + 1; the target is formed in the <ea> calculate stage.
+- **Before:** the front end cannot follow a jump through a register; the
+  redirect came from EX/WB, four clocks after AG had formed the target,
+  and the fetch of the target took four more. `JSR (A2)` + `RTS` 13
+  clocks (8), `LEA 4(PC),A0` + `JMP (A0)` 11.3 (5).
+- **Change** (`ap68040_backend.sv`, parameter `AGR`, default 1): a jump
+  AG can see -- JMP (BR_EA: AG's own address) and JSR's second uop (BR_B:
+  the scratch register JSR's first uop wrote in AG) -- that the front end
+  did not predict turns it round as it leaves AG (`agr_go`): the target
+  goes to the fetch, the uop goes on marked predicted to it, and the uops
+  behind it (the one AG would take that clock, and the next clock's,
+  before the front end's flush lands, `agr_q`) are dropped. The return
+  stack goes back to what the jump left (each uop carries D1's snapshot);
+  a JMP to the top of the stack spends that entry, as from WB (entry 14).
+  It is only a prediction: EX compares the target it forms with the
+  uop's and redirects if they differ, and a redirect from EX or WB in the
+  same clock or later overrides it. Not for an odd target (EX takes the
+  address error), an exception routine's uops, or with an EX redirect
+  pending.
+- **After** (clocks; the manual's figure last): `JSR (A2)` + `RTS` 13 ->
+  9.9 (8); `JSR 0(A2)` + `RTS` 13.5 -> 10.4 (9); `LEA 4(PC),A0` + `JMP
+  (A0)` 11.3 -> 8.2 (5); a call whose leaf returns by `MOVEA.L (A7)+,A0`
+  / `JMP (A0)` 16.4 -> 13.4 (6), four deep 33.9 -> 30.9 (27). Excess over
+  the manual on the 168 cases 269.4 -> 250.9; none newly under its figure.
+- **Left:** the target's words still take four clocks to reach the
+  queue; the 68040's figure assumes they arrive at once.
+- **Off:** `AGR = 0`.
+- **Verified:** tests/timing sets 1-4; run_cpu040 smoke, lc040, machine,
+  mmu, profile; memsweep seeds 1-60 (360 runs) pass. Not yet on the board.
+
+## 27. A load of the line being filled is answered from the line buffer
+
+- **Documented:** MC68040UM 4.6.1: the line read buffer holds each long
+  word as it arrives, "where it is immediately available to the IU".
+- **Before** (entry 25 left it): the first load of a missed line is
+  answered at its own beat, but a second load of the same line waited in
+  DC1 (its lookup stale) until the whole line was installed.
+- **Change** (`ap68040_dmu.sv`, parameter `LB_LD`, default 1): while a
+  fill finishes after its load's early answer, a load of the same logical
+  line, in the same space, privilege and function code (`lb_va`, `lb_s`,
+  `lb_fc`: the same page, so the same translation and cache mode), goes
+  on from DC1 (`lb_adv1`) and DC2 answers it from the line buffer
+  (`bo_line`) once the long words it needs have arrived (`bo_got`). Not
+  with a store older than it in EX or WB (stores wait for the engine and
+  are not in the buffer), a fill that has met a bus error or TCI so far, a
+  victim still to push, a snoop in progress, a split, locked or MOVE16
+  access. The load's lookup is marked spent (`x.ok` 0), so should the
+  buffer not answer it, its engine job looks again after the install
+  (E_S_XL), as for a lookup an install overtook.
+- **After** (`tests/timing` SUITE=4 with +WAITS=4 +BWAITS=1, about the
+  board's beats): a miss followed by the next long word of its line
+  15.9 -> 12.6 clocks a turn; the other cases unchanged. Ideal memory:
+  unchanged (the beats arrive back to back).
+- **Off:** `LB_LD = 0`.
+- **Verified:** tests/timing sets 1-4; run_cpu040 smoke, lc040, machine,
+  mmu, profile; memsweep seeds 1-60 (360 runs) pass. A planted fault
+  (the answer from the wrong long word of the buffer) fails 6 of 120 runs
+  (seeds 1-20): the sweep reaches the path, though not often. Not yet on
+  the board.
+
+## 28. The code sampler (observation only)
+
+- **Change:** `ap68040.sv` parameter `PROF` (cpu040 sets it): a 16-bit
+  LFSR ticks once in 65,535 clocks; the first instruction D1 starts after
+  a tick is written to the next of four slots as {PC, operation word,
+  next word}. The slots replace the last-trap capture in the perf
+  snapshot (words 23-26). `scripts/perflog.py` polls the snapshot about
+  every 8 ms and prints them as `P` lines (the counter rows keep their
+  interval, and readers of the counters skip them);
+  `scripts/perf_prof.py` prints the profile of a time window: the PCs by
+  share of samples with their words, and the runs of nearby PCs (the
+  loops). About 380 samples a second.
+- **Purpose:** to see what code a test or the Mac OS spends its time in,
+  and to check that code against the manual's figures on the bench (it
+  is not a target to tune to).
+- **Verified:** in simulation the samples match the program image (PC,
+  operation word, next word); the tick is 65,535 clocks.

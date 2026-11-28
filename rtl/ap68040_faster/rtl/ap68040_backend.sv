@@ -34,6 +34,9 @@ module ap68040_backend
 	// Instructions complete no closer together than the MC68040's documented
 	// clocks (ap68040_pkg um_clocks, MC68040UM section 10).  0: off.
 	parameter bit         PACE = 0,
+	// A jump whose target AG forms (JMP, JSR through a register) turns the
+	// front end round as it leaves AG, not at EX (AGR).  0: off.
+	parameter bit         AGR       = 1,
 	parameter bit         DUAL      = 1       // the second slot (ap68040_pkg s1_t)
 )(
 	input  logic        clk,
@@ -341,7 +344,7 @@ s1_t         ain_s;
 assign ain_u   = sk_v ? sk_u : in_u;
 assign ain_s   = sk_v ? sk_s : in_s;
 // (without the skid the sequencer's pop waits for AG: the stall chain)
-assign in_rdy  = (SKID ? !sk_v : !stall_ag) && !flush && !stopped && !eredir_pend && !exc_pend;
+assign in_rdy  = (SKID ? !sk_v : !stall_ag) && !flush && !stopped && !eredir_pend && !exc_pend && !agr_q;
 // (the back-file writes of the routine's operands take several cycles
 // after the flush: the sequencer must not issue from the old stream, which
 // the fetch queue still holds, before exc_go)
@@ -1422,6 +1425,28 @@ wire        ex_early = ex_mispred && !ex_u.ser && !ex_sr_we &&
                        !(ex_u.last && (smc_pend || ex_smc)) && (ex_u.exc == 8'd0) &&
                        !ex_fault && (ex_xvec == 8'd0) && !ex_odd && !kill_now && !flush;
 
+// AGR: the jump AG can see.  JMP's target is AG's own address (BR_EA);
+// JSR's second uop jumps to the scratch register the first wrote in AG
+// (BR_B from a register), which AG reads.  MC68040UM 10-20/10-21: JMP and
+// JSR (An) 2L + 1, the target formed in <ea> calculate.  A jump the front
+// end did not predict turns it round as it leaves AG: the target goes to
+// the fetch, the uop goes on marked predicted to that target, and the
+// uops behind it (the one AG would take now, and the next clock's, before
+// the front end's flush lands) are dropped.  It is only a prediction: EX
+// still compares the target it forms and redirects if they differ, and an
+// older redirect (EX, WB) in the same clock or later overrides it.  An odd
+// target is left to EX (the address error).  The return stack goes back
+// to what the jump left (every uop carries D1's snapshot).
+logic       agr_q;             // the clock after an AG redirect
+wire [31:0] agr_tgt = (ag_u.br == BR_EA) ? ag_maddr : ag_b;
+wire        agr_go  = AGR && adv_ag && ag_u.last && !ag_u.pred && !ag_s.v &&
+                      (ag_u.exc == 8'd0) && (ag_u.op == OP_MOV) && ag_u.ras.v &&
+                      ((ag_u.br == BR_EA && ag_u.ag) ||
+                       (ag_u.br == BR_B && ag_u.b_src == OS_REG && !ag_u.b_upd)) &&
+                      !agr_tgt[0] && !ag_snref && !ag_cancel && !ag_cm &&
+                      !flush && !kill_now && !eredir_pend && !exc_pend && !stopped && !halted;
+always_ff @(posedge clk) agr_q <= nreset && agr_go;
+
 // The pacer (PACE).  pace_cnt is the number of clocks since the previous
 // instruction's last uop left EX (1 in the clock after).  An instruction's
 // last uop waits in EX until that count reaches the instruction's
@@ -2018,6 +2043,15 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 			dc1_ee  <= ag_ee && !ag_snref && !ag_cancel;
 			dc1_er  <= ag_er;
 			dc1_ea  <= ag_u.ag ? ag_maddr : 32'd0;
+			if (agr_go) begin
+				dc1_u.pred   <= 1'b1;
+				dc1_u.target <= agr_tgt;
+				fe_flush     <= 1'b1;
+				redir_v      <= 1'b1;
+				redir_pc     <= agr_tgt;
+				ras_rv       <= 1'b1;
+				{ras_rtp, ras_rn} <= ras_after(ag_u.ras);
+			end
 			dc1_upd <= ag_updv;
 			dc1_upd2 <= ag_u2v;
 		end
@@ -2149,7 +2183,7 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 			// pulses with a redirect: it is loaded every advance, so the
 			// late early-redirect decision is not its enable; WB's later
 			// loads take precedence)
-			{ras_rtp, ras_rn} <= ras_after(ex_u.ras);
+			if (!agr_go || ex_early) {ras_rtp, ras_rn} <= ras_after(ex_u.ras);
 			if (ex_early) begin
 				fe_flush    <= 1'b1;
 				redir_v     <= 1'b1;
@@ -2476,7 +2510,7 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 		end
 		else begin
 			// D2 (or the skid) -> AG
-			if (!stall_ag) ag_v <= ain_v && !stopped && !halted;
+			if (!stall_ag) ag_v <= ain_v && !stopped && !halted && !agr_go && !agr_q;
 			if (ag_take && ain_v) begin
 				ag_u      <= ain_u;
 				ag_s      <= DUAL ? ain_s : '0;

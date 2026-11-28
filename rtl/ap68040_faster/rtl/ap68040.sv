@@ -30,6 +30,7 @@ module ap68040
 	parameter bit         SHADOW       = 0,      // both paths of a conditional branch (HLF; ap68040_fetch)
 	parameter bit         DM_EARLY_TA  = 1,      // the DMU takes TA in its own clock (biu done_e)
 	parameter bit         DM_FAST_BUS  = 1,      // the DMU starts a store that misses the cache a clock sooner
+	parameter bit         PROF         = 0,      // dbg_trap carries the code sampler, not the last trap
 	// DUAL: the second slot's classes {load, An, Dn}.  Loads are off: on the
 	// Minimig (2026-10-23) a second-slot MOVE (Ay),Dx returned wrong data
 	// now and then -- the hard-disk boot read garbage, and PFS3 wrote it
@@ -119,7 +120,8 @@ module ap68040
 	// for a register, [23] a DC2 load waits for an older store (all clocks
 	// or one-clock strobes; ap68040_backend dbg_bp, ap68040_dmu dbg_perf[15])
 	output logic  [23:0] dbg_perf,
-	// observation only: the last F-line / illegal trap (ap68040_backend)
+	// observation only: the last F-line / illegal trap (ap68040_backend),
+	// or with PROF the code sampler (see the end)
 	output logic [255:0] dbg_trap
 );
 
@@ -348,7 +350,7 @@ ap68040_backend #(.HAS_FPU(HAS_FPU), .FPU_REVISION(FPU_REVISION), .FPU_PIPE(FPU_
 	.ipl(ipl_v), .dbcc_floor(dbcc_floor), .iack_lvl(iack_lvl), .rsto_req(rsto_req), .rsto_busy(rsto_busy),
 	.kill_now(kill_now), .lk_abandon(lk_abandon), .adv_ag(adv_ag),
 	.dtt0(dtt0), .dtt1(dtt1), .itt0(itt0), .itt1(itt1), .tc(tc),
-	.dbg_pc(dbg_pc), .dbg_retire(dbg_retire), .dbg_retire2(dbg_retire2), .halted(dbg_halted), .dbg_trap(dbg_trap), .dbg_bp(be_bp), .fetch_stop(be_fstop)
+	.dbg_pc(dbg_pc), .dbg_retire(dbg_retire), .dbg_retire2(dbg_retire2), .halted(dbg_halted), .dbg_trap(be_trap), .dbg_bp(be_bp), .fetch_stop(be_fstop)
 );
 
 logic [15:0] dm_perf;
@@ -510,6 +512,36 @@ always_ff @(posedge clk)
 	else if (uo_v && uo_rdy) pf_refill <= 1'b0;
 assign dbg_perf = {dm_perf[15], be_bp[4:3], pf_refill || redir_v || d_redir_v, d_redir_v, be_bp[2:0],
                    dm_perf[14:5], qcnt == 4'd0, dm_perf[4:0]};
+// The code sampler (PROF): a 16-bit LFSR ticks once in 65,535 clocks (an
+// odd period, so no loop of a power-of-two length aliases with it); the
+// first instruction D1 starts after a tick (wrong-path ones included) is
+// written to the next of four slots as {PC, operation word, the word after
+// it}.  D1's strobe and words (dbg_pd) are a clock late: the PC is the
+// queue head's of the clock before.  A reader that copies the slots often
+// (the perf snapshot, MacLC475.sv) gets the instructions the processor
+// spends its time on, and their code.
+logic [255:0] be_trap;
+logic  [15:0] pf_lfsr;
+logic         pf_arm;
+logic   [1:0] pf_k;
+logic  [31:0] pf_qpc;
+logic  [63:0] pf_s [0:3];
+always_ff @(posedge clk) begin
+	pf_lfsr <= (pf_lfsr == 16'd0) ? 16'hACE1 :
+	           {1'b0, pf_lfsr[15:1]} ^ (pf_lfsr[0] ? 16'hB400 : 16'h0000);
+	pf_qpc  <= qpc;
+	if (pf_lfsr == 16'h0001) pf_arm <= 1'b1;
+	else if (pf_arm && dbg_pd[32]) begin
+		pf_arm       <= 1'b0;
+		pf_s[pf_k]   <= {pf_qpc, dbg_pd[15:0], dbg_pd[31:16]};
+		pf_k         <= pf_k + 2'd1;
+	end
+end
+// synthesis translate_off
+always_ff @(posedge clk) if (PROF && pf_arm && dbg_pd[32] && $test$plusargs("PROFDBG")) $display("PROF %h %h %h", pf_qpc, dbg_pd[15:0], dbg_pd[31:16]);
+// synthesis translate_on
+assign dbg_trap = PROF ? {pf_s[3], pf_s[2], pf_s[1], pf_s[0]} : be_trap;
+
 assign dbg_fe = {dbg_d, 10'd0, consume, qcnt, d_redir_v, redir_v, btb_we, btb_wkind, btb_wslot, btb_wtgt,
                  d_redir_pc, redir_pc, qpc, dbg_pc, dbg_f};
 

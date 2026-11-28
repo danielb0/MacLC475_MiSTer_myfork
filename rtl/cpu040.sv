@@ -80,7 +80,7 @@ wire        dbg_halted;
 wire        dbg_retire;
 wire [63:0] dbg_pev;
 wire [23:0] dbg_perf;
-wire [255:0] dbg_trap;          // last F-line / illegal trap (perf words 23-26)
+wire [255:0] dbg_trap;          // the code sampler (PROF; perf words 23-26)
 wire [31:0] c_di;
 wire        c_ta_n, c_tea_n, c_tci_n, c_avec_n;
 wire        c_lock_n;
@@ -103,6 +103,9 @@ ap68040 #(
 	// section 10), and a divider quick enough to meet them: DIVU.W takes 27
 	// clocks, which two quotient bits a clock (35) cannot
 	.PACE(1),
+	// perf words 23-26 (c42-c49 of the snapshot's trap capture) carry the
+	// code sampler: {PC, operation word, next word}, four slots
+	.PROF(1),
 	.PA_IO_SERIAL(1),
 	.PA_C0_MASK(32'hC000_0000), .PA_C0_MATCH(32'h0000_0000),
 	.PA_C1_MASK(32'hF000_0000), .PA_C1_MATCH(32'h4000_0000),

@@ -1373,9 +1373,11 @@ assign     eth_mem_rvalid = ddr_wait_eth && DDRAM_DOUT_READY;
 //   word 0       {seq, "PERF" 0x50455246}   written first
 //   words 1-21   {counter 2k+1, counter 2k} for k = 0..20
 //   word 22      {seq, ~0x50455246}         closes the snapshot
-//   words 23-26  the CPU's last F-line / illegal trap (perf_counters reads
-//                42-49; layout in ap68040_backend dbg_trap), after the
-//                trailer so perflog.py's 23-word snapshot is unchanged
+//   words 23-26  the CPU's code sampler (ap68040 PROF, cpu040 sets it):
+//                four samples {PC, operation word, next word}, printed by
+//                perflog.py as its "P" lines; without PROF the last
+//                F-line / illegal trap (ap68040_backend dbg_trap).  After
+//                the trailer so perflog.py's 23-word snapshot is unchanged
 //   words 27-30  counters 50-57, the CPU's own stalls (perf_counters.sv),
 //                after the trap capture, read by perflog.py as c42-c49
 // A reader that finds the two seq fields equal has a whole snapshot.  The

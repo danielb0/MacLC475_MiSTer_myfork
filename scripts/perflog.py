@@ -32,6 +32,14 @@ N = 42
 # words 23-26 are the trap capture; 27-30 the CPU's stall counters (c42-c49),
 # read after the trailer (older cores leave them unwritten: whatever is there)
 XW, XN = 27, 8
+# Words 23-26 in a core built with the code sampler (ap68040 PROF): four
+# samples {PC, operation word, next word}.  Every new snapshot's are printed
+# as a line "P,t,seq,s0,s1,s2,s3" (16 hex digits each) between the counter
+# rows; csv readers that want the counters skip it (its t does not parse).
+# The snapshot is polled every PROF_POLL seconds for them (one snapshot is
+# 2^18 clocks, about 10.5 ms); the counter rows keep their own interval.
+PW = 23
+PROF_POLL = 0.008
 
 interval = float(sys.argv[1]) if len(sys.argv) > 1 else 1.0
 duration = float(sys.argv[2]) if len(sys.argv) > 2 else 0.0
@@ -54,6 +62,19 @@ def snapshot():
     return None
 
 
+def prof_line(now):
+    """The sampler's slots, if the snapshot is new: one 'P' line."""
+    global prof_seq
+    w = struct.unpack_from("<%dI" % (WORDS * 2 + 8), mem, 0)
+    seq, tseq = w[1], w[WORDS * 2 - 1]
+    if w[0] != MAGIC or seq != tseq or seq == prof_seq:
+        return
+    prof_seq = seq
+    sl = ["%08x%08x" % (w[PW * 2 + 2 * k + 1], w[PW * 2 + 2 * k]) for k in range(4)]
+    print("P,%.3f,%d," % (now, seq) + ",".join(sl), flush=True)
+
+
+prof_seq = None
 print("t,seq," + ",".join("c%d" % i for i in range(N + XN)), flush=True)
 last_seq = None
 stale = 0
@@ -63,6 +84,9 @@ try:
     while end_t is None or time.time() <= end_t:
         if os.getppid() == 1:     # the ssh session is gone
             break
+        while time.time() < next_t:
+            prof_line(time.time())
+            time.sleep(PROF_POLL)
         s = snapshot()
         now = time.time()
         if s is None:
@@ -80,6 +104,5 @@ try:
             last_seq = seq
             print("%.3f,%d," % (now, seq) + ",".join(map(str, c)), flush=True)
         next_t += interval
-        time.sleep(max(0.0, next_t - time.time()))
 except (KeyboardInterrupt, BrokenPipeError, OSError):
     pass
