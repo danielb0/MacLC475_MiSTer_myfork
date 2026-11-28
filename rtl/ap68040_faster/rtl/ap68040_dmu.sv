@@ -106,6 +106,17 @@ module ap68040_dmu
 	// hit in the cache go on ("other IU accesses that hit in the cache are
 	// supplied data").  0: off (the answer at the last beat).
 	parameter bit          EARLY_LD = 1,
+	// A slow DC2 job whose E_S_START would only copy DC2's lookup and go on
+	// to E_S_ACT does that copy as it is scheduled and starts in E_S_ACT, a
+	// clock sooner (a miss's line read goes to the bus a clock earlier).
+	// 0: through E_S_START as before.
+	parameter bit          FAST_SSTART = 1,
+	// ... and the beat that answers a load (EARLY_LD) releases DC2 in its
+	// own clock, its long word taken from the bus there, instead of through
+	// the registered answer a clock later.  MC68040UM 10.1: a miss adds
+	// "the number of clocks for the memory access (first bus cycle if the
+	// operand access results in a line memory access)".  0: registered.
+	parameter bit          FAST_ANS = 1,
 	// ... and while that fill finishes, a later load of the same line is
 	// answered from the line read buffer once the long words it needs have
 	// arrived (4.6.1: the buffer's data is available to the IU as it
@@ -820,6 +831,15 @@ wire ns_rd = (PA_NS_MASK != 32'h0) && FAST_BUS && (m2.r.mem == M_LD) && !m2.spli
              !m2.r.lock && (m2.r.ack == 2'd0) && !m2.r.pastc &&
              ((m2.x.pa & PA_NS_MASK) == PA_NS_MATCH) &&
              !(m3.r.v && m3.r.mem != M_LD) && !(m4.r.v && m4.r.mem != M_LD);
+// FAST_SSTART: a load E_S_START would only copy into E_S_ACT -- not a split
+// (its e_n and second part), not MOVE16 (its source-hit read), not the
+// PA_NS read (its own bus path), a lookup that is good (else E_S_XL), and
+// no line going into DC2's set at this edge (which spends the lookup).
+// Cachable and unlocked only: a serialized read waits in E_S_ACT for the
+// older instructions anyway, retrying through E_IDLE (and its perf strobe).
+wire ss_fast = (m2.r.mem == M_LD) && !m2.split && !m2.sfast && (m2.r.msz != SZ_Q) && !ns_rd && m2.x.ok &&
+               !m2.x.cm[1] && !m2.r.lock && (m2.r.ack == 2'd0) &&
+               !(dw && dw_src != 2'd0 && dw_set == m2.r.a[CSH:4]);
 // the fast load (never split) waits only for a store whose bytes it reads:
 // a plain store within one line is compared by bytes, anything else (a
 // locked RMW, split, MOVE16) by the line.  (An unlocked RMW writes in WB as
@@ -1185,6 +1205,22 @@ assign st_fault = st_rdy_r && st_fault_r;
 // from them; a store needs none from memory, only that the fill started
 wire  [3:0] fill_last  = {1'b0, e_va[3:0]} + {1'b0, e_n} - 4'd1;
 wire  [3:0] fill_need  = ((4'b1111 << e_va[3:2]) & (4'b1111 >> (2'd3 - fill_last[3:2])));
+// EARLY_LD: this clock's beat completes a load's bytes (in E_BUS_W, its
+// own fill, not split, cachable so far, the victim's steps done -- or, with
+// FAST_ANS, in their last clock: that step reads only what the stolen read
+// already registered (dq_w, the valid and dirty copies at f_set) and writes
+// the way's valid bit, so the read ports go back at its edge as well, and
+// f_way was settled by the first step)
+wire ea_now = EARLY_LD && b_rvalid && bo.line && bo.rd && e_ret == E_FILL_INS && !e_early && !e_kill &&
+              m2.r.v && m2.r.mem == M_LD && m2.r.msz != SZ_Q && e_sret == E_S_XL && !m2.split &&
+              (fv == 2'd0 || (FAST_ANS && fv == 2'd3 && !sn_frz)) &&
+              !bo_err && !bo_tci && !b_rtci && !(pbe_r && pv_for == 2'd0) &&
+              ((fill_need & ~(bo_got | (4'b0001 << b_rbeat))) == 4'd0);
+// FAST_ANS: ... with all its bytes in this beat (no earlier beat to merge),
+// the engine not frozen: DC2 takes the operand from the bus now
+wire ans_now = FAST_ANS && ea_now && (e_st == E_BUS_W) && !sn_frz &&
+               (fill_need == (4'b0001 << b_rbeat));
+wire [31:0] ans_op = take({b_rdata, 96'd0}, {2'b00, e_va[1:0]}, e_n);
 wire        fill_late_ok = (m2.r.mem == M_ST) ? (bo_got != 4'd0)
                                               : ((fill_need & ~bo_got) == 4'd0);
 // LB_LD: the long words DC2's load needs (one line: not split)
@@ -1727,6 +1763,22 @@ always_ff @(posedge clk) begin
 					st_fc2 <= m2.r.smode;
 					st_set <= m2.r.a[CSH:4] + 1'd1;
 					e_st   <= E_SP_W;
+				end
+				else if (FAST_SSTART && ss_fast) begin
+					// E_S_START's copy, now (the lookup cannot change at
+					// this edge: no line goes into its set, ss_fast)
+					e_job  <= 1'b1;
+					e_part <= 1'b0;
+					e_va   <= m2.r.a;
+					e_x    <= m2.x;
+					e_acc  <= '0;
+					e_flt  <= 1'b0;
+					e_fromline <= 1'b0;
+					e_fillhit  <= 1'b0;
+					e_n    <= nbytes(m2.r.msz);
+					sp_dw  <= 1'b0;
+					sp_job <= 1'b0;
+					e_st   <= E_S_ACT;
 				end
 				if ((m2.r.mem == M_LD || m2.r.mem == M_RMW) && m2.x.ok && !m2.x.flt &&
 				    m2.x.pa[31:21] == 11'b1111_1001_000)
@@ -2686,10 +2738,7 @@ always_ff @(posedge clk) begin
 				// EARLY_LD: the beat that completes a load's bytes answers it
 				// (its own fill, not split, cachable so far, the victim's steps
 				// done); the line itself is installed at the last beat
-				if (EARLY_LD && bo.line && bo.rd && e_ret == E_FILL_INS && !e_early && !e_kill &&
-				    m2.r.v && m2.r.mem == M_LD && m2.r.msz != SZ_Q && e_sret == E_S_XL && !m2.split &&
-				    fv == 2'd0 && !bo_err && !bo_tci && !b_rtci && !(pbe_r && pv_for == 2'd0) &&
-				    ((fill_need & ~(bo_got | (4'b0001 << b_rbeat))) == 4'd0)) begin
+				if (ea_now) begin
 					logic [127:0] ln;
 					logic  [31:0] op;
 					xres_t        xf;
@@ -2702,9 +2751,12 @@ always_ff @(posedge clk) begin
 					e_acc      <= op;
 					e_ldata    <= op;
 					e_x        <= xf;
-					m2.x       <= xf;
+					// (FAST_ANS: DC2 may have moved on with it in this clock;
+					// then the answer is spent and the lookup goes with it)
+					if (ans_now && adv_dc2) m3.x <= xf;
+					else                    m2.x <= xf;
 					e_job      <= 1'b0;
-					e_dc2_done <= 1'b1;
+					e_dc2_done <= !(ans_now && adv_dc2);
 					e_early    <= 1'b1;
 					lb_va      <= e_va[31:4];
 					lb_s       <= m2.r.smode;
@@ -3377,15 +3429,15 @@ assign tw_busy = (e_st == E_TW_START) || (e_st == E_TW_DESC) || (e_st == E_TW_DE
 
 // DC2 answer
 // once the engine has taken the DC2 uop, only its completion releases it
-assign dc2_rdy = !m2.r.v || e_dc2_done || s1_rep || (!e_job && (fast_now || st_simple));
-assign ldata   = e_dc2_done ? e_ldata : fast_data;
+assign dc2_rdy = !m2.r.v || e_dc2_done || ans_now || s1_rep || (!e_job && (fast_now || st_simple));
+assign ldata   = e_dc2_done ? e_ldata : ans_now ? ans_op : fast_data;
 // for AG's capture of a load into a base or index (a short path): the long
 // word of the line the address points at -- the operand itself for an
 // aligned long or an even word (in the low half), else not offered
 wire [31:0] al_word = dq2[63:32];
-assign ldata_al  = e_dc2_done ? e_ldata :
+assign ldata_al  = e_dc2_done ? e_ldata : ans_now ? ans_op :
                    (m2.r.msz == SZ_W) ? {16'd0, m2.r.a[1] ? al_word[15:0] : al_word[31:16]} : al_word;
-assign ldata_alv = e_dc2_done ||
+assign ldata_alv = e_dc2_done || ans_now ||
                    (m2.r.msz == SZ_L && m2.r.a[1:0] == 2'd0) ||
                    (m2.r.msz == SZ_W && !m2.r.a[0]);
 assign fault   = (e_dc2_done && e_flt) || s1_rep;

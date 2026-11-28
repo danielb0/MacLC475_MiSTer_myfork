@@ -858,3 +858,52 @@ LC 475's RAM timing; the estimate noted above is 10 (4-2-2-2).
   out, machine stops, memsweep 48 of 48 fail); an AG redirect made in
   the clock of EX's (memsweep 38 of 48 fail; the bench and the directed
   tests did not see it). Not yet on the board.
+
+## 31. A load miss: the bus a clock sooner, the answer in its beat's clock
+
+- **Documented:** MC68040UM 10.1: a miss adds "the number of clocks for
+  the memory access (first bus cycle if the operand access results in a
+  line memory access)"; 4.6.1: the line read buffer makes the requested
+  long word "immediately available to the IU".
+- **Before** (a trace on ideal memory): a load that missed held DC2 two
+  clocks before its line read reached the bus (E_S_START only copied
+  DC2's lookup for E_S_ACT) and two after the beat with its long word (the
+  answer registered as `e_dc2_done`, DC2 moving on the clock after), about
+  4 clocks over the rule. Board: about 420,000 data line fills a second
+  in Norton's busy window.
+- **Change** (`ap68040_dmu.sv`):
+  - `FAST_SSTART`: a cachable, unlocked load that is not split, not
+    MOVE16 and not the PA_NS read has E_S_START's copy made as the job is
+    scheduled and starts in E_S_ACT (not when a line goes into its set at
+    that edge, which spends the lookup). A serialized read keeps
+    E_S_START: it waits in E_S_ACT for the older instructions anyway, and
+    retried a clock sooner it was counted twice by the VRAM read strobe
+    (run_cpu040 profile caught it).
+  - `FAST_ANS`: the beat that completes a load's bytes (EARLY_LD, all its
+    bytes in that beat) releases DC2 in its own clock: `dc2_rdy`, and the
+    operand taken from the bus for `ldata` and AG's capture. The answer's
+    registered effects stay; when DC2 moved on with it, `e_dc2_done`
+    stays clear and the lookup's update goes to the uop's next stage.
+    That beat may also be the last clock of the fill's victim steps
+    (`fv` = 3), which only uses what the stolen read already registered:
+    with FAST_SSTART the first beat lands there.
+- **After** (tests/timing set 4, ideal memory; the manual's figure
+  last): a load miss with a clean victim 10.25 -> 8.30 clocks a turn (6);
+  a miss and then the line's next long word 15.54 -> 9.57; a miss used at
+  once with six `ADDQ` behind it 16.04 -> 15.04. A dirty victim's load
+  10.77 -> 10.80 (its push is another path).
+- **Bench note:** the set 4 store-miss cases are dominated by the
+  replacement counter: it is global and steps once per line installed,
+  and the walk comes back to each set every 64 lines, so a set's four
+  lines tend to share a way and push each other (dirty) inside the timed
+  loop. Their figures moved both ways with this load-only change (clean
+  `MOVE.L D0,(A1)` 13.37 -> 17.53, dirty 15.04 -> 10.61) and are not a
+  measure of a store miss until the cases are made robust. Excess over
+  the manual on sets 1-4: 199.3 -> 201.7, all of it those store cases.
+- **Off:** `FAST_SSTART = 0`, `FAST_ANS = 0`.
+- **Verified:** tests/timing sets 1-5; run_cpu040 smoke, lc040, machine,
+  mmu, profile; memsweep seeds 1-60 (360 runs) pass. Planted faults: the
+  answer's bytes taken from the beat's first byte (memsweep 44 of 48
+  fail; the bench and the directed tests did not see it), the answer kept
+  after DC2 moved on with it (machine stops, memsweep 46 of 48 fail).
+  Not yet on the board.
