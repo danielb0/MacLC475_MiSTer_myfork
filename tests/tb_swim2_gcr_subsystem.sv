@@ -8,6 +8,7 @@ reg [2:0] addr = 0;
 reg [7:0] wdata = 0;
 wire [7:0] rdata, mode, setup;
 reg mount_valid = 0, mount_hd = 0, mount_readonly = 0, mount_gcr = 1, mount_sides = 0;
+wire mount_dc42 = 1'b0, mount_tags = 1'b0;
 reg release_request = 0, write_enable = 1;
 reg [23:0] mount_base = 24'h120000;
 wire mount_ready, release_done, loaded, motor, side;
@@ -29,7 +30,7 @@ reg [7:0] vector [0:781];
 
 swim2_subsystem dut (.*);
 floppy_track_encoder source_encoder (
-    .clk(clk), .rst(source_reset), .ready(source_ready), .side(side), .sides(mount_sides),
+    .clk(clk), .rst(source_reset), .ready(source_ready), .side(side), .sides(mount_sides), .image_tags(1'b0), .image_800k(1'b0),
     .track(track), .addr(source_addr), .idata(pattern(source_addr)), .odata(source_byte),
     .oneeds(), .oindex(), .osector(), .wr_byte(1'b0), .wr_mark(1'b0), .wr_mark_sector(4'd0), .wr_end(1'b0)
 );

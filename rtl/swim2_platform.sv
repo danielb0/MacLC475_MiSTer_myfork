@@ -46,7 +46,7 @@ module swim2_platform #(
 `endif
 );
 
-wire mount_valid, mount_ready, mount_hd, mount_readonly, mount_gcr, mount_sides;
+wire mount_valid, mount_ready, mount_hd, mount_readonly, mount_gcr, mount_sides, mount_dc42, mount_tags;
 wire release_done, release_request, loaded, motor, side, byte_tick, write_tick, tach;
 wire [6:0] track;
 wire [7:0] mode, setup;
@@ -100,7 +100,7 @@ swim2_subsystem drive (
     .byte_tick(byte_tick), .write_tick(write_tick), .tach(tach),
     .mount_valid(mount_valid), .mount_ready(mount_ready),
     .mount_base(24'd0), .mount_hd(mount_hd), .mount_readonly(mount_readonly),
-    .mount_gcr(mount_gcr), .mount_sides(mount_sides), .release_request(release_request),
+    .mount_gcr(mount_gcr), .mount_sides(mount_sides), .mount_dc42(mount_dc42), .mount_tags(mount_tags), .release_request(release_request),
     .release_done(release_done), .write_enable(1'b1), .image_base(), .loaded(loaded),
     .motor(motor), .track(track), .side(side), .mode(mode), .setup(setup),
     .rd_addr(rd_addr), .rd_req(rd_req), .rd_ack(rd_ack), .rd_data(rd_data),
@@ -121,7 +121,7 @@ swim2_storage storage (
     .clk(clk), .nreset(nreset), .init(init), .sdram_sz(sdram_sz), .EXT_BUS(EXT_BUS),
     .img_mounted(img_mounted), .img_size(img_size), .img_readonly(img_readonly), .host_owned(),
     .mount_valid(mount_valid), .mount_ready(mount_ready), .mount_hd(mount_hd),
-    .mount_readonly(mount_readonly), .mount_gcr(mount_gcr), .mount_sides(mount_sides), .image_blocks(),
+    .mount_readonly(mount_readonly), .mount_gcr(mount_gcr), .mount_sides(mount_sides), .mount_dc42(mount_dc42), .mount_tags(mount_tags), .image_blocks(),
     .release_done(release_done), .release_request(release_request),
     .rd_req(rd_req), .rd_addr(rd_addr), .rd_ack(rd_ack), .rd_data(rd_data),
     .wr_req(wr_req), .wr_addr(wr_addr), .wr_data(wr_data), .wr_ack(wr_ack),

@@ -70,7 +70,7 @@ swim2_loader dut (
     .clk(clk), .nreset(nreset), .img_mounted(img_mounted), .img_size(img_size),
     .img_readonly(img_readonly), .host_owned(host_owned), .mount_valid(mount_valid),
     .mount_ready(1'b0), .mount_hd(mount_hd), .mount_readonly(mount_readonly),
-    .mount_gcr(mount_gcr), .mount_sides(mount_sides), .image_blocks(image_blocks),
+    .mount_gcr(mount_gcr), .mount_sides(mount_sides), .mount_dc42(), .mount_tags(), .image_blocks(image_blocks),
     .release_done(1'b0), .sd_lba(sd_lba), .sd_rd(sd_rd), .sd_ack(sd_ack),
     .sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
     .mem_req(mem_req), .mem_addr(mem_addr), .mem_data(mem_data), .mem_ack(mem_ack),

@@ -19,6 +19,8 @@ module swim2_subsystem (
     input        mount_readonly,
     input        mount_gcr,
     input        mount_sides,
+    input        mount_dc42,
+    input        mount_tags,
     input        release_request,
     output       release_done,
     input        write_enable,
@@ -115,7 +117,17 @@ wire data_ready = cache_valid && cache_addr == encoded_addr;
 wire read_miss = encoder_tick && encoded_needs && !data_ready;
 assign rd_req = rd_state == RD_WAIT;
 assign mount_ready = owner_ready && mount_allowed;
-assign encoded_addr = media_gcr ? gcr_addr : mfm_addr;
+reg media_dc42, media_tags;
+always @(posedge clk) begin
+    if (!nreset) begin
+        media_dc42 <= 0;
+        media_tags <= 0;
+    end else if (mount_valid && mount_ready) begin
+        media_dc42 <= mount_dc42;
+        media_tags <= mount_tags;
+    end
+end
+assign encoded_addr = (media_gcr ? gcr_addr : mfm_addr) + (media_dc42 ? 22'd84 : 22'd0);
 assign encoded_data = media_gcr ? gcr_data : mfm_data;
 assign encoded_mark = !media_gcr && mfm_mark;
 assign encoded_crc = !media_gcr && mfm_crc;
@@ -162,6 +174,7 @@ mfm_track_encoder encoder (
 floppy_track_encoder gcr_encoder (
     .clk(clk), .ready(encoder_tick && media_gcr), .rst(encoder_reset || !media_gcr),
     .side(side), .sides(media_sides), .track(track), .addr(gcr_addr),
+    .image_tags(media_tags), .image_800k(media_sides),
     .idata(data_ready ? cache_data : 8'd0), .odata(gcr_data),
     .oneeds(gcr_needs), .oindex(gcr_index), .osector(gcr_sector),
     .wr_byte(gcr_byte), .wr_mark(gcr_mark), .wr_mark_sector(gcr_mark_sector), .wr_end(gcr_end)

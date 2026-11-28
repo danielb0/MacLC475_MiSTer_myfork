@@ -66,7 +66,7 @@ localparam CONF_STR = {
 	"SC1,HDAVHD,Disk (ID 1);",
 	"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
 `ifdef SWIM2
-	"S6,DSKIMGIMA,Floppy disk;",
+	"S6,DSKIMGIMADC4,Floppy disk;",
 	"O[18],Floppy Write Protect,Off,On;",
 `endif
 	"F0,ROM,Load ROM;",
@@ -787,7 +787,7 @@ lc475 #(.AP040_HAS_FPU(0), .CLK_HZ(SYS_CLK_HZ), .RAM_ADDR_BITS(RAM_ADDR_BITS), .
 	.sd_buff_addr(sd_buff_addr),
 	.sd_buff_dout(sd_buff_dout),
 	.sd_buff_din(scsi_buff_din),
-	.sd_buff_wr(sd_buff_wr),
+	.sd_buff_wr(sd_buff_wr && (|scsi_ack)),
 
 	.dbg_berr(),
 	.dbg_berr_addr(),

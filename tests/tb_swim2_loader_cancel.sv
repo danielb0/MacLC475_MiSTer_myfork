@@ -4,7 +4,7 @@ reg clk = 0;
 always #5 clk = ~clk;
 reg nreset = 0, img_mounted = 0, img_readonly = 0;
 reg [63:0] img_size = 409600;
-wire host_owned, mount_valid, mount_hd, mount_readonly, mount_gcr, mount_sides;
+wire host_owned, mount_valid, mount_hd, mount_readonly, mount_gcr, mount_sides, mount_dc42, mount_tags;
 wire [12:0] image_blocks;
 reg mount_ready = 0, release_done = 0;
 wire [31:0] sd_lba;

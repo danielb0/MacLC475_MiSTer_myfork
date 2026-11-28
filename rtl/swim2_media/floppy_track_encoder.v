@@ -7,6 +7,8 @@ module floppy_track_encoder (
 
    input 			side,
    input 			sides,
+   input image_tags,
+   input image_800k,
    input [6:0] 	track,
 
 	output [21:0] 	addr,
@@ -79,13 +81,16 @@ wire [5:0] nib_out;
 reg [3:0]  state;
 reg [9:0]  count;
 reg [3:0]  sector;
-reg [8:0] src_offset;
+reg [9:0] src_offset;
 
-assign addr =
-		{ 3'b00, soff, 9'd0 } +
-		(sides?{ 3'b00, soff, 9'd0 }:22'd0) +
-		(side?{ 9'd0, spt, 9'd0 }:22'd0) +
-		{ 9'd0, sector, src_offset };
+wire [10:0] disk_sector = (sides ? {soff, 1'b0} : {1'b0, soff}) +
+                          (side ? {7'd0, spt} : 11'd0) + {7'd0, sector};
+wire [21:0] sector_byte = {2'd0, disk_sector, 9'd0};
+wire [21:0] tag_byte = (image_800k ? 22'd819200 : 22'd409600) +
+                       {8'd0, disk_sector, 3'd0} + {9'd0, disk_sector, 2'd0};
+assign addr = image_tags && src_offset < 10'd12
+            ? tag_byte + {12'd0, src_offset}
+            : sector_byte + {12'd0, src_offset} - (image_tags ? 22'd12 : 22'd0);
 
 assign spt = (track[6:4] == 3'd0)?4'd12:
 	      (track[6:4] == 3'd1)?4'd11:
@@ -215,11 +220,12 @@ assign odata_dtrl = (count == 0)?8'hde:
 		  (state == STATE_DTRL)?odata_dtrl:
 		  8'hff;
 
-assign nibbler_reset = (state == STATE_DHDR);
+// The tagged sector primes the encoder during its data prologue.
+wire prefetch = image_tags ? (state == STATE_DHDR) : (state == STATE_DPRE);
+assign nibbler_reset = image_tags ? (state == STATE_SYN1) : (state == STATE_DHDR);
+wire [9:0] data_codes = image_tags ? 10'd699 : 10'd683;
 
-assign strobe = ((state == STATE_DPRE) ||
-		    ((state == STATE_DATA) && (count < 683-4-1)))
-					&& (cnt != 3);
+assign strobe = (prefetch || (state == STATE_DATA && count < data_codes - 10'd5)) && cnt != 3;
 assign oneeds = strobe;
 assign oindex = sector == 0 && state == STATE_SYN0;
 assign osector = sector;
@@ -237,10 +243,10 @@ always @(posedge clk or posedge nibbler_reset) begin
 		nib_xor_0 <= 8'h00;
 		nib_xor_1 <= 8'h00;
 		nib_xor_2 <= 8'h00;
-   end else if(ready && ((state == STATE_DPRE) || (state == STATE_DATA))) begin
+   end else if(ready && (prefetch || state == STATE_DATA)) begin
 		cnt <= cnt + 2'd1;
 
-		if(count < 683-4) begin
+		if(count < data_codes - 10'd4) begin
 
 			if(cnt == 1) begin
 				c1 <= { c1[6:0], c1[7] };
@@ -280,7 +286,7 @@ always @(posedge clk or posedge rst) begin
 		count <= 10'd0;
 		state <= STATE_SYN0;
 		sector <= 4'd0;
-	   src_offset <= 9'd0;
+	   src_offset <= 10'd0;
 		gap_cnt <= 14'd0;
 	end else if(relay) begin
 
@@ -288,12 +294,12 @@ always @(posedge clk or posedge rst) begin
 		gap_cnt <= relay_ahead;
 		count <= 10'd0;
 		sector <= relay_sector;
-		src_offset <= 9'd0;
+		src_offset <= 10'd0;
 	end else if(ready) begin
 		count <= count + 10'd1;
 
 	   if(strobe)
-			src_offset <= src_offset + 9'd1;
+			src_offset <= src_offset + 10'd1;
 
 		case(state)
 
@@ -328,7 +334,7 @@ always @(posedge clk or posedge rst) begin
 
 			STATE_DHDR: begin
 				if(count == 3) begin
-					state <= STATE_DZRO;
+					state <= image_tags ? STATE_DATA : STATE_DZRO;
 					count <= 10'd0;
 				end
 			end
@@ -348,7 +354,7 @@ always @(posedge clk or posedge rst) begin
 			end
 
 			STATE_DATA: begin
-				if(count == 682) begin
+				if(count == data_codes - 10'd1) begin
 					state <= STATE_DSUM;
 					count <= 10'd0;
 				end
@@ -373,7 +379,7 @@ always @(posedge clk or posedge rst) begin
 				begin
 					count <= 10'd0;
 					state <= STATE_SYN0;
-				   src_offset <= 9'd0;
+				   src_offset <= 10'd0;
 
 					if((sector == spt-4'd2) ||
 						(sector == spt-4'd1))   sector <= { 3'd0, !sector[0] };

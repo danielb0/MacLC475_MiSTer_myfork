@@ -1,4 +1,4 @@
-// Raw-image load-then-drain buffering, adapted from LC floppy_loader.
+// Floppy image load-then-drain buffering, adapted from LC floppy_loader.
 module swim2_loader (
     input        clk,
     input        nreset, // Global abort only.
@@ -12,6 +12,8 @@ module swim2_loader (
     output reg   mount_readonly,
     output reg   mount_gcr,
     output reg   mount_sides,
+    output reg   mount_dc42,
+    output reg   mount_tags,
     output reg [12:0] image_blocks,
     input        release_done,
     output [31:0] sd_lba,
@@ -51,7 +53,22 @@ reg [15:0] buffer [0:255];
 reg [15:0] buffer_data;
 wire geometry_ok = img_size == 64'd409600 || img_size == 64'd819200 ||
                    img_size == 64'd737280 || img_size == 64'd1474560;
+// Only the six standard DC42 lengths require a header probe.
+wire dc42_size_ok = img_size == 64'd409684 || img_size == 64'd419284 ||
+                    img_size == 64'd819284 || img_size == 64'd838484 ||
+                    img_size == 64'd737364 || img_size == 64'd1474644;
+reg [63:0] file_size;
+reg check_dc42;
+wire dc42_valid, dc42_tags;
+wire [7:0] dc42_format;
 wire capture = (state == SD_REQ || state == SD_TRANSFER) && sd_ack && sd_buff_wr;
+
+dc42_header disk_header (
+    .clk(clk), .clear(!nreset || state == IDLE),
+    .write_word(capture && sector == 0 && sd_buff_addr < 13'd42),
+    .word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(file_size),
+    .valid(dc42_valid), .has_tags(dc42_tags), .disk_format(dc42_format), .data_bytes()
+);
 
 wire cancelling = cancel || cancelled;
 // Sampled cancellation keeps acquisition ownership independent of host feedback.
@@ -88,6 +105,10 @@ always @(posedge clk) begin
         mount_readonly <= 0;
         mount_gcr <= 0;
         mount_sides <= 0;
+        mount_dc42 <= 0;
+        mount_tags <= 0;
+        file_size <= 0;
+        check_dc42 <= 0;
         image_blocks <= 0;
     end else begin
         if (cancel && state != IDLE && state != LIVE) cancelled <= 1;
@@ -101,13 +122,17 @@ always @(posedge clk) begin
             IDLE: begin
                 cancelled <= 0;
                 if (img_mounted && !cancel) begin
-                    faulted <= img_size != 0 && !geometry_ok;
-                    if (geometry_ok) begin
+                    faulted <= img_size != 0 && !(geometry_ok || dc42_size_ok);
+                    if (geometry_ok || dc42_size_ok) begin
+                        file_size <= img_size;
+                        check_dc42 <= dc42_size_ok;
+                        mount_dc42 <= 0;
+                        mount_tags <= 0;
                         mount_hd <= img_size == 64'd1474560;
                         mount_readonly <= img_readonly;
                         mount_gcr <= img_size == 64'd409600 || img_size == 64'd819200;
                         mount_sides <= img_size != 64'd409600;
-                        image_blocks <= img_size[21:9];
+                        image_blocks <= img_size[21:9] + {12'd0, |img_size[8:0]};
                         sector <= 0;
                         state <= SD_START;
                     end
@@ -136,10 +161,18 @@ always @(posedge clk) begin
                 if (host_ack && host_error) result_failed <= 1;
                 if (!host_ack) begin
                     if (cancelling) state <= CANCEL_DRAIN;
-                    else if (result_failed || transfer_bad) begin
+                    else if (result_failed || transfer_bad || (check_dc42 && sector == 0 && !dc42_valid)) begin
                         faulted <= 1;
                         state <= FAILED;
                     end else begin
+                        if (check_dc42 && sector == 0) begin
+                            mount_dc42 <= 1;
+                            mount_tags <= dc42_tags;
+                            mount_hd <= dc42_format == 8'd3;
+                            mount_gcr <= dc42_format < 8'd2;
+                            mount_sides <= dc42_format != 8'd0;
+                            mount_readonly <= 1;
+                        end
                         drain_idx <= 0;
                         state <= MEM_ADDRESS;
                     end

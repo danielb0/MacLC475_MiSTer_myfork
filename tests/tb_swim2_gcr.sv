@@ -66,7 +66,7 @@ function integer base(input integer tr, input integer hd, input integer ds, inpu
 endfunction
 
 floppy_track_encoder encoder (
-    .clk(clk), .rst(rst), .ready(ready), .side(side), .sides(sides), .track(track),
+    .clk(clk), .rst(rst), .ready(ready), .side(side), .sides(sides), .image_tags(1'b0), .image_800k(1'b0), .track(track),
     .addr(image_addr), .idata(pattern(image_addr)), .odata(encoded), .oneeds(needs),
     .oindex(index), .osector(enc_sector), .wr_byte(wr_byte), .wr_mark(wr_mark),
     .wr_mark_sector(wr_mark_sector), .wr_end(wr_end)

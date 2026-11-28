@@ -4,7 +4,7 @@ reg clk = 0;
 always #5 clk = ~clk;
 reg nreset = 0, img_mounted = 0, img_readonly = 0;
 reg [63:0] img_size = 0;
-wire host_owned, mount_valid, mount_hd, mount_readonly, mount_gcr, mount_sides;
+wire host_owned, mount_valid, mount_hd, mount_readonly, mount_gcr, mount_sides, mount_dc42, mount_tags;
 wire [12:0] image_blocks;
 reg mount_ready = 0, release_done = 0;
 wire [31:0] sd_lba;
@@ -25,6 +25,7 @@ reg model_enable = 1, hold_ack = 0;
 integer checks = 0, writes = 0, i, b, delay_count = 0;
 reg [21:0] expected_addr = 0;
 reg [7:0] seed = 8'h63;
+integer dc42_case = 0;
 swim2_loader dut (.*);
 
 function [15:0] pattern(input [21:0] address);
@@ -33,6 +34,18 @@ function [15:0] pattern(input [21:0] address);
         a = address[8:1] ^ address[16:9] ^ seed;
         z = address[21:14] ^ address[8:1] ^ 8'ha7;
         pattern = {a, z};
+        if (dc42_case != 0 && address < 84) begin
+            case (address)
+                0: pattern = 16'h0144; // Pascal name
+                64: pattern = 16'h0006;
+                66: pattern = 16'h4000; // 409600 data bytes
+                68: pattern = 16'h0000;
+                70: pattern = 16'h2580; // 9600 tag bytes
+                80: pattern = 16'h0002;
+                82: pattern = dc42_case == 1 ? 16'h0100 : 16'h0000;
+                default: pattern = 0;
+            endcase
+        end
     end
 endfunction
 
@@ -133,6 +146,25 @@ endtask
 
 initial begin
     reset_loader;
+    dc42_case = 1;
+    mount_image(419284, 0);
+    check(image_blocks, 819);
+    img_size = 819200; // Another slot's size must not alter this mount.
+    host_block(0);
+    while (!sd_rd) cycle;
+    check(sd_lba, 1); check(writes, 256); check(fault, 0);
+    check(mount_readonly, 1); check(mount_gcr, 1); check(mount_sides, 0);
+    check(mount_dc42, 1); check(mount_tags, 1);
+
+    reset_loader;
+    dc42_case = 2;
+    mount_image(419284, 0);
+    host_block(0);
+    while (!fault) cycle;
+    check(writes, 0); check(mount_valid, 0);
+    dc42_case = 0;
+
+    reset_loader;
     mount_image(0, 0); check(host_owned, 0); check(fault, 0); check(sd_rd, 0);
     mount_image(409601, 0); check(host_owned, 0); check(fault, 1); check(sd_rd, 0);
     mount_image(64'h1000000064000, 0); check(host_owned, 0); check(fault, 1);
@@ -218,7 +250,7 @@ initial begin
     mem_busy = 0; cycle; check(host_owned, 0);
     mount_image(819200, 1); check(host_owned, 1); check(image_blocks, 1600);
     check(mount_gcr, 1); check(mount_sides, 1); check(mount_readonly, 1);
-    $display("PASS: SWIM II raw-image loader, %0d checks, complete 400K image", checks);
+    $display("PASS: SWIM II raw and DC42 loader, %0d checks, complete 400K image", checks);
     $finish;
 end
 initial begin #100000000; $fatal(1, "timeout"); end

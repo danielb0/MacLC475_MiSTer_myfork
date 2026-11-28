@@ -14,7 +14,7 @@ assign EXT_BUS[35:33] = {1'b0, io_enable, io_strobe};
 assign EXT_BUS[31:16] = io_din;
 reg img_mounted = 0, img_readonly = 0;
 reg [63:0] img_size = BYTES;
-wire host_owned, mount_valid, mount_ready, mount_hd, mount_readonly, mount_gcr, mount_sides;
+wire host_owned, mount_valid, mount_ready, mount_hd, mount_readonly, mount_gcr, mount_sides, mount_dc42, mount_tags;
 wire [12:0] image_blocks;
 wire release_done;
 wire host_release_request;

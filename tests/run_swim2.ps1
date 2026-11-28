@@ -25,7 +25,7 @@ try {
         tests/tb_swim2_persistence.sv tests/tb_swim2_persistence_media.sv tests/tb_swim2_catalog.sv
     if ($LASTEXITCODE) { throw 'SWIM II compilation failed' }
     & "$ModelSimBin/vlog.exe" -sv -work $library rtl/swim2_host.sv rtl/swim2_host_persistence.sv tests/tb_swim2_host.sv `
-        rtl/swim2_loader.sv tests/tb_swim2_loader.sv tests/tb_swim2_loader_cancel.sv `
+        rtl/swim2_loader.sv rtl/dc42_header.v tests/tb_swim2_loader.sv tests/tb_swim2_loader_cancel.sv `
         rtl/swim2_host_read.sv tests/tb_swim2_host_read.sv `
         rtl/swim2_host_control.sv tests/tb_swim2_host_control.sv tests/tb_swim2_cancel_feedback.sv
     if ($LASTEXITCODE) { throw 'SWIM II host compilation failed' }
