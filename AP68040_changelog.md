@@ -756,3 +756,58 @@ LC 475's RAM timing; the estimate noted above is 10 (4-2-2-2).
   is not a target to tune to).
 - **Verified:** in simulation the samples match the program image (PC,
   operation word, next word); the tick is 65,535 clocks.
+
+## 29. Exception entry and RTE
+
+- **Documented:** MC68040UM 10.5: TRAP #n 16 clocks, an A-line
+  (unimplemented) trap 16, RTE of a format $0 frame 13 (all with the
+  handler's first fetch). Together: `TRAP #0` + `RTE` 29.
+- **Before:** `TRAP #0` + `RTE` 49 clocks (29), `A-line` + `ADDQ.L
+  #2,2(A7)` + `RTE` 51 (31). From a trace: the exception routine's first
+  uop reached AG 6 clocks after the trap left WB (three cycles of
+  back-file writes of the routine's operands, then the sequencer's start,
+  then its emit); RTE's frame-length uop (RTEF) took two EX cycles while
+  the SP update behind it waited for its result; and RTE redirected from
+  WB, as every SR write does, so its return was fetched only after its
+  last uop had gone through the whole back end.
+- **Change** (`ap68040_backend.sv`, `ap68040_useq.sv`):
+  - The routine starts during the back-file writes: `exc_go` comes two
+    cycles before the last write, the sequencer may emit the routine's
+    uop while the entry is still pending (`exc_mode`; the old stream
+    still issues nothing), and AG takes it in the last write cycle
+    (`xw_last`), loading it as the last write lands. The routine reads
+    its operands in AG, a cycle later.
+  - RTEF is a one-cycle EX operation (a 4-bit case on the format word).
+  - RTE's last uop joins the AG redirect of entry 26 (`AGR`): AG reads the
+    return PC its second uop loaded (the scratch register T2) once no
+    older uop is to write it, and turns the front end round, for a
+    format $0 or $2 frame. In EX, an RTE so predicted keeps the fetch
+    (`rte_keep`: no WB redirect) when it changes only the CCR -- the SR's
+    system byte stays as it is, so the uops behind it, decoded with the
+    current S and M (A7 is chosen at decode), privilege, trace and
+    interrupt mask, are still right; the restored CCR goes to the front
+    flags in EX. Any other RTE refetches from WB as before.
+- **After** (clocks; the manual's figure last): `TRAP #0` + `RTE` 49 ->
+  40 (29); `A-line` + `ADDQ` + `RTE` 51 -> 42 (31); calls 4 deep with a
+  `TRAP #0` + `RTE` leaf 78.4 -> 69.4 (57). Most of what is left is the
+  two refills (the handler's and the return's, about 6 clocks each, open
+  item 2) and the SP update's wait for RTEF. Excess over the manual on
+  tests/timing sets 1-4 (172 cases with a figure) 216.3 -> 211.3; none
+  newly under its figure.
+- **Not changed:** `LINK` after `UNLK` (6.9 for 5 on the bench): the
+  extra clocks are `LINK` waiting in AG for the A6/A7 `UNLK` loads.
+  MC68040UM 10.1 gives each instruction's lead and base time but no
+  figure for an address register written by the instruction before, so
+  this is not counted as over the manual.
+- **New bench cases** (tests/timing set 5, a set of its own so the
+  stacks and lines it leaves do not change sets 1-4; self-checking: a wrong path
+  ends in `BRA.S *`, a timeout): RTE restores the CCR the trap stacked
+  (the handler changes Z, a Bcc follows the RTE); RTE into user mode, then
+  `MOVE.L D7,-(A7)` must go to the USP (a second trap checks it).
+- **Off:** `AGR = 0` turns off the RTE redirect with the jumps'.
+- **Verified:** tests/timing sets 1-5; run_cpu040 smoke, lc040, machine,
+  mmu, profile; memsweep seeds 1-60 (360 runs) pass. Planted faults: the
+  kept RTE without its CCR (set 5 times out), kept on any SR change (set
+  5's user-mode case times out; lc040 and machine did not see it, hence
+  the case), the routine one cycle earlier than its operands (lc040: a
+  wrong frame). Not yet on the board.

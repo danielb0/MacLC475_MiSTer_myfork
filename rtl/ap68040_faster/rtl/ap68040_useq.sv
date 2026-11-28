@@ -938,9 +938,11 @@ function automatic uop_t s1_uop(input uop_t t, input s1_t c, input logic [31:0] 
 endfunction
 logic  cq_v;                     // an unpaired companion waits to issue
 uop_t  cq_u;
-wire   c_emit = cq_v && room_out && !flush && !exc_go && !exc_pend;
+// (during an exception entry nothing issues from the old stream; the
+// routine itself, exc_mode from exc_go, may emit in its last write cycle)
+wire   c_emit = cq_v && room_out && !flush && !exc_go && !(exc_pend && !exc_mode);
 
-wire step = uw_v && room_out && !flush && !exc_go && !exc_pend && !cq_v;
+wire step = uw_v && room_out && !flush && !exc_go && !(exc_pend && !exc_mode) && !cq_v;
 wire emit = step && !n_jump;
 wire stay = n_ptr || n_mv_pre || (uw.loop && !nu.last);   // same word again
 wire done = emit && !stay && uw.last;                       // instruction ends

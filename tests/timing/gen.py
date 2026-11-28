@@ -43,6 +43,16 @@ def build(mode):
     put16(0x310, 0x4E73)                                               # RTE
     put16(0x380, 0x4E75)                                               # RTS
     put16(0x390, 0x61EE); put16(0x392, 0x4E75)                         # BSR.S $380; RTS
+    put32(33*4, 0x320); put32(34*4, 0x328)
+    put16(0x320, 0x7201); put16(0x322, 0x4E73)                         # TRAP #1: MOVEQ #1,D1 (Z=0); RTE
+    put16(0x328, 0x7200); put16(0x32A, 0x4E73)                         # TRAP #2: MOVEQ #0,D1 (Z=1); RTE
+    # TRAP #3 returns to user mode (S cleared in the stacked SR); TRAP #4 checks
+    # the user code's push went to the USP ($7800 - 4), resets it, and returns
+    # to supervisor mode.  A wrong stack: BNE.S * (a TIMEOUT).
+    put32(35*4, 0x330); put32(36*4, 0x340)
+    for i, w in enumerate((0x0257, 0xDFFF, 0x4E73)): put16(0x330 + 2*i, w)
+    for i, w in enumerate((0x4E69, 0xB3FC, 0x0000, 0x77FC, 0x66FE, 0x0057, 0x2000, 0x4E60, 0x4E73)):
+        put16(0x340 + 2*i, w)
 
     if mode == "cb":
         emit(0x203C, 0x0000, 0xC020, 0x4E7B, 0x0006)    # DTT0: $00xxxxxx, copyback
@@ -350,6 +360,19 @@ def build(mode):
     ptr = lambda: (lea_a0(), emit(0x2088))
     t4("MOVEA.L (A0),A1 / MOVE.L (A1),D0 / MOVE.L 4(A1),D1", 3, 0x2250, 0x2011, 0x2229, 4, setup=ptr)
     t4("MOVEA.L (A0),A1 / MOVE.L (A1),D0 / MOVEQ / MOVE.L 4(A1),D1", 4, 0x2250, 0x2011, 0x7400, 0x2229, 4, setup=ptr)
+    # The fifth set: checks of RTE's kept fetch (a set of their own: the user
+    # stack and the lines they leave would change the timing of the cases above).
+    test("(empty: marker overhead)", 1, 0, nop, nop, suite=5)
+    # RTE restores the CCR the trap stacked (the handler's MOVEQ changed Z):
+    # the Bcc after it must see the restored Z, else BRA.S * (a TIMEOUT)
+    def rteccr():
+        for _ in range(8):
+            emit(0x7000, 0x4E41, 0x6702, 0x60FE)        # MOVEQ #0,D0 / TRAP #1 / BEQ.S +2 / BRA.S *
+            emit(0x7001, 0x4E42, 0x6602, 0x60FE)        # MOVEQ #1,D0 / TRAP #2 / BNE.S +2 / BRA.S *
+    test("RTE restores the CCR: MOVEQ/TRAP/Bcc, handler flips Z", 16, -1, nop, rteccr, suite=5)
+    usp = lambda: emit(0x41F9, 0x0000, 0x7800, 0x4E60)  # LEA $7800,A0 / MOVE A0,USP
+    test("RTE to user mode, then MOVE.L D7,-(A7) to the USP (TRAP #3/#4)", 8, -1, usp,
+         rep(8, 0x4E43, 0x2F07, 0x4E44), suite=5)
     emit(0x7E7F, 0x23C7, MARK >> 16, MARK & 0xFFFF)     # marker $7F: end of pass
     emit(0x5386)                                        # SUBQ.L #1,D6
     emit(0x6600, (top - (st["pc"] + 2)) & 0xFFFF)       # BNE.W top
