@@ -48,7 +48,8 @@ module ap68040_backend
 	input  s1_t         in_s,           // ... and the second slot beside it
 	output logic        in_rdy,
 
-	// redirect of the front end (registered)
+	// redirect of the front end (registered, except a wrong guess leaving
+	// EX: ex_go, in the clock it leaves)
 	output logic        redir_v,
 	output logic [31:0] redir_pc,
 	output logic        redir_br,       // ... a wrong branch or jump guess leaving EX
@@ -220,6 +221,11 @@ logic  [4:0] wb_ccr;          // CCR after this uop
 logic        wb_dwe;          // result register write (after EX kills)
 logic [31:0] wb_upd_val, wb_upd2_val;
 logic        wb_redir;        // the uop redirects the front end
+// the front end's redirect as registered (the outputs add ex_go: see there)
+logic        redir_v_q, fe_flush_q, ras_rv_q;
+logic [31:0] redir_pc_q;
+logic  [2:0] ras_rtp_q;
+logic  [3:0] ras_rn_q;
 logic [31:0] wb_redir_pc;
 logic  [7:0] wb_exc;          // exception vector, 0 none
 logic        wb_exc_pcv;      // the frame PC is wb_exc_pc (odd change of flow)
@@ -1423,13 +1429,14 @@ wire [31:0] ex_next    = ex_taken ? ex_target : ex_npc;
 wire        ex_mispred = ex_br && ((ex_taken != ex_u.pred) ||
                                    (ex_taken && ex_u.pred && ex_target != ex_u.target));
 // a mispredicted branch that WB will redirect for no other reason turns
-// the front end round as it leaves EX, a cycle early; the stages behind it
-// still go at WB (the front end is not flushed again), and AG takes
-// nothing in between
+// the front end round as it leaves EX (ex_go, in that clock: the redirect
+// outputs are not registered for it); the stages behind it still go at WB
+// (the front end is not flushed again), and AG takes nothing in between
 logic       eredir_pend, wb_eredir;
 wire        ex_early = ex_mispred && !ex_u.ser && !ex_sr_we &&
                        !(ex_u.last && (smc_pend || ex_smc)) && (ex_u.exc == 8'd0) &&
                        !ex_fault && (ex_xvec == 8'd0) && !ex_odd && !kill_now && !flush;
+wire        ex_go    = adv_ex && ex_early;
 // an RTE whose return AG already fetched (AGR) keeps that fetch when it
 // changes nothing the uops behind it were built with: the SR's system byte
 // (S and M choose A7 at decode, S the privilege and the fetch's space, T
@@ -1448,7 +1455,8 @@ wire        rte_keep = AGR && (ex_u.op == OP_RTE) && ex_u.pred && !ex_mispred &&
 // uops behind it (the one AG would take now, and the next clock's, before
 // the front end's flush lands) are dropped.  It is only a prediction: EX
 // still compares the target it forms and redirects if they differ, and an
-// older redirect (EX, WB) in the same clock or later overrides it.  An odd
+// older redirect (EX, WB) in the same clock or later overrides it (EX's in
+// the same clock goes to the fetch unregistered: AG's is not made then).  An odd
 // target is left to EX (the address error).  The return stack goes back
 // to what the jump left (every uop carries D1's snapshot).
 // RTE's last uop jumps to the PC its second uop loaded (B, the scratch
@@ -1464,7 +1472,7 @@ wire        agr_go  = AGR && adv_ag && ag_u.last && !ag_u.pred && !ag_s.v &&
                          (ag_u.br == BR_B && ag_u.b_src == OS_REG && !ag_u.b_upd))) ||
                        (ag_u.op == OP_RTE && ag_u.b_src == OS_REG && !ag_u.b_upd &&
                         !pend_w(ag_u.b_reg) && !rte_fmt1 && !rte_fmt7)) &&
-                      !agr_tgt[0] && !ag_snref && !ag_cancel && !ag_cm &&
+                      !agr_tgt[0] && !ag_snref && !ag_cancel && !ag_cm && !ex_go &&
                       !flush && !kill_now && !eredir_pend && !exc_pend && !stopped && !halted;
 always_ff @(posedge clk) agr_q <= nreset && agr_go;
 
@@ -1918,6 +1926,18 @@ function automatic logic [6:0] ras_after(input ras_snap_t r);
 	endcase
 endfunction
 
+// The front end's redirect: a wrong guess leaving EX (ex_go) goes to the
+// fetch, D1 and D2 in the clock it leaves, ahead of anything registered the
+// clock before (an AG redirect then was on its wrong path).  Its registered
+// effects stay: eredir_pend, wb_eredir, and WB's kill of the stages behind.
+assign redir_v  = ex_go || redir_v_q;
+assign redir_pc = ex_go ? ex_next : redir_pc_q;
+assign redir_br = ex_go;
+assign fe_flush = ex_go || fe_flush_q;
+assign ras_rv   = ex_go ? (ex_u.ras.v || cr_v) : ras_rv_q;
+assign {ras_rtp, ras_rn} = !ex_go ? {ras_rtp_q, ras_rn_q} :
+                           ex_u.ras.v ? ras_after(ex_u.ras) : cr_s;
+
 always_ff @(posedge clk) begin
 	// (AG's uop PC and the continued MOVEM's PC as they will be: their
 	// compare is registered, cm_hit_q)
@@ -1927,12 +1947,11 @@ always_ff @(posedge clk) begin
 	ag_ld  = 1'b0;
 	cm_wr  = 1'b0;
 	cm_rst = 1'b0;
-	redir_v <= 1'b0;
-	redir_br <= 1'b0;
-	ras_rv  <= 1'b0;
+	redir_v_q <= 1'b0;
+	ras_rv_q  <= 1'b0;
 	exc_go  <= 1'b0;
 	flush   <= 1'b0;
-	fe_flush <= 1'b0;
+	fe_flush_q <= 1'b0;
 	ucond_v <= 1'b0;
 	dbg_retire <= 1'b0;
 	dbg_retire2 <= 1'b0;
@@ -2005,9 +2024,9 @@ always_ff @(posedge clk) begin
 		exc_kind <= EK_RESET;
 		exc_l7   <= 1'b0;
 		exc_ssp <= R_ISP;
-		redir_pc <= 32'd0;
-		ras_rtp <= '0;
-		ras_rn <= '0;
+		redir_pc_q <= 32'd0;
+		ras_rtp_q <= '0;
+		ras_rn_q <= '0;
 		cr_v <= 1'b0;
 		cr_s <= '0;
 	end
@@ -2067,11 +2086,11 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 			if (agr_go) begin
 				dc1_u.pred   <= 1'b1;
 				dc1_u.target <= agr_tgt;
-				fe_flush     <= 1'b1;
-				redir_v      <= 1'b1;
-				redir_pc     <= agr_tgt;
-				ras_rv       <= 1'b1;
-				{ras_rtp, ras_rn} <= ras_after(ag_u.ras);
+				fe_flush_q     <= 1'b1;
+				redir_v_q      <= 1'b1;
+				redir_pc_q     <= agr_tgt;
+				ras_rv_q       <= 1'b1;
+				{ras_rtp_q, ras_rn_q} <= ras_after(ag_u.ras);
 			end
 			dc1_upd <= ag_updv;
 			dc1_upd2 <= ag_u2v;
@@ -2200,20 +2219,13 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 			               // (the second slot's load runs again, alone)
 			               (ex_s.v && ex1_flt);
 			wb_eredir   <= ex_early;
-			// (the return stack to restore is read only with ras_rv, which
+			// (the return stack to restore is read only with ras_rv_q, which
 			// pulses with a redirect: it is loaded every advance, so the
 			// late early-redirect decision is not its enable; WB's later
 			// loads take precedence)
-			if (!agr_go || ex_early) {ras_rtp, ras_rn} <= ras_after(ex_u.ras);
-			if (ex_early) begin
-				fe_flush    <= 1'b1;
-				redir_v     <= 1'b1;
-				redir_br    <= 1'b1;
-				redir_pc    <= ex_next;
-				ras_rv      <= ex_u.ras.v || cr_v;
-				if (!ex_u.ras.v) {ras_rtp, ras_rn} <= cr_s;
-				eredir_pend <= 1'b1;
-			end
+			if (!agr_go || ex_early) {ras_rtp_q, ras_rn_q} <= ras_after(ex_u.ras);
+			// (the front end itself was redirected in this clock: ex_go)
+			if (ex_early) eredir_pend <= 1'b1;
 			if (ex_u.last) smc_pend <= 1'b0;
 			else if (ex_smc) smc_pend <= 1'b1;
 			// where execution continues, predicted correctly or not
@@ -2377,11 +2389,11 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 			if (wb_redir) begin
 				flush    <= 1'b1;
 				if (!wb_eredir) begin
-					fe_flush <= 1'b1;
-					redir_v  <= 1'b1;
-					redir_pc <= wb_redir_pc;
-					ras_rv   <= wb_u.ras.v || cr_v;
-					{ras_rtp, ras_rn} <= wb_u.ras.v ? ras_after(wb_u.ras) : cr_s;
+					fe_flush_q <= 1'b1;
+					redir_v_q  <= 1'b1;
+					redir_pc_q <= wb_redir_pc;
+					ras_rv_q   <= wb_u.ras.v || cr_v;
+					{ras_rtp_q, ras_rn_q} <= wb_u.ras.v ? ras_after(wb_u.ras) : cr_s;
 				end
 				// the front file restarts from the back one (fv cleared below)
 				ccr_f <= wb_sr_we ? wb_sr_new[4:0] : wb_ccr;
@@ -2404,11 +2416,11 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 		end
 		if (wb_refetch) begin
 			flush    <= 1'b1;
-			fe_flush <= 1'b1;
-			redir_v  <= 1'b1;
-			redir_pc <= wb_u.pc;
-			ras_rv   <= wb_u.ras.v;
-			{ras_rtp, ras_rn} <= {wb_u.ras.tp, wb_u.ras.n};
+			fe_flush_q <= 1'b1;
+			redir_v_q  <= 1'b1;
+			redir_pc_q <= wb_u.pc;
+			ras_rv_q   <= wb_u.ras.v;
+			{ras_rtp_q, ras_rn_q} <= {wb_u.ras.tp, wb_u.ras.n};
 			ccr_f    <= ccr_b;
 			rt_armed <= 1'b1;
 			rt_pc    <= wb_u.pc;
@@ -2428,9 +2440,9 @@ dc1_a1  <= ag_s.agop ? ag1_val :
 			smc_pend <= 1'b0;
 			vw = {x_fmt, 2'b00, x_vec, 2'b00};
 			flush    <= 1'b1;
-			fe_flush <= 1'b1;
-			redir_v  <= 1'b0;
-			ras_rv   <= 1'b0;
+			fe_flush_q <= 1'b1;
+			redir_v_q  <= 1'b0;
+			ras_rv_q   <= 1'b0;
 			xw_ph    <= 3'd1;          // T8-T13 (and T5-T7) first, then exc_go
 			xi_f7    <= (x_fmt == 4'h7 || x_fmt == 4'h4);
 			exc_kind <= x_kind;

@@ -811,3 +811,50 @@ LC 475's RAM timing; the estimate noted above is 10 (4-2-2-2).
   5's user-mode case times out; lc040 and machine did not see it, hence
   the case), the routine one cycle earlier than its operands (lc040: a
   wrong frame). Not yet on the board.
+
+## 30. A wrong guess turns the front end round in the clock it leaves EX
+
+- **Documented:** MC68040UM 10.5: Bcc 2 clocks taken, 3 not; DBcc 3
+  looping, 4 at the exit, "whatever happened before" (1.x: the 68040
+  fetches and decodes both paths). Entry 23 left a wrong guess costing
+  the decoder, D2 and the back end after the words arrive.
+- **Before:** a mispredicted branch (or a jump the front end did not
+  follow) set the redirect registers as it left EX (`ex_early`): the
+  fetch, D1 and D2 saw it a clock later, with the branch in WB. From a
+  trace of a DBRA exit: words in the queue at R+1, D1 R+2, D2 R+3, AG
+  R+4, the branch having left EX at R.
+- **Change** (`ap68040_backend.sv`): the redirect outputs (`redir_v`,
+  `redir_pc`, `redir_br`, `fe_flush`, the return stack to restore) are
+  the registered ones (`*_q`, for AG, WB, refetch and exception
+  redirects) or, in the clock a wrong guess leaves EX (`ex_go = adv_ex
+  && ex_early`), that redirect itself, unregistered; it wins over a
+  registered one landing in the same clock (an AG redirect made the
+  clock before, then on the wrong path), and an AG redirect is not made
+  in its clock. Everything else stays where it was: `eredir_pend` holds
+  AG's intake until WB's kill, and WB does not redirect again.
+- **Tried and dropped:** deciding a Bcc/DBcc in AG when no older uop in
+  flight writes the flags (or the DBcc counter), and turning the front
+  end round from there (as entry 26's jumps). It fired, but a redirect
+  that early mostly finds the other path not yet in the shadow entries,
+  and the fetch's own lookup then takes longer than EX's redirect three
+  clocks later, which finds it held: `BNE.S` taken 3.86 -> 4.09. Limited
+  to paths the shadow already held it gained 0.1 clock over sets 1-4.
+  What is left of a wrong guess is the front end's depth: queue, D1, D2,
+  AG, DC1, DC2 before EX (the manual's R+1 would need a decoded copy of
+  the other path).
+- **After** (clocks; the manual's figure last): DBRA's exit after one
+  turn 11.75 -> 11.25 (8), after seven 29.53 -> 29.27 (26); alternating
+  BEQ loop 11.56 -> 11.06 (9); LFSR-driven BCC loop 10.79 -> 10.28 (8);
+  ROL/BCC carry every other time 13.06 -> 12.54 (9); `PEA` + `RTS` 14.22
+  -> 13.22 (9); `TRAP #0` + `RTE` 40 -> 39 (29), A-line 42 -> 41 (31);
+  call 1 deep with a TRAP leaf 51.94 -> 49.94 (36). Slower: the two-turn
+  `SUBQ`/`BGE.S` loop 12.80 -> 12.95 (8). Excess over the manual on sets
+  1-4 211.3 -> 199.3; none newly under its figure.
+- **Off:** none (the registered path is the old timing with `ex_go`
+  held low).
+- **Verified:** tests/timing sets 1-5; run_cpu040 smoke, lc040, machine,
+  mmu, profile; memsweep seeds 1-60 (360 runs) pass. Planted faults: D1
+  and D2 not flushed with the unregistered redirect (sets 1 and 3 time
+  out, machine stops, memsweep 48 of 48 fail); an AG redirect made in
+  the clock of EX's (memsweep 38 of 48 fail; the bench and the directed
+  tests did not see it). Not yet on the board.
