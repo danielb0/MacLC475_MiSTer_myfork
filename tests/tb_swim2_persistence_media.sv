@@ -25,7 +25,7 @@ wire [15:0] wr_data, sd_buf_data;
 wire [7:0] sd_buf_addr;
 reg wr_ack = 0;
 wire save_ready, flush_ack;
-reg [12:0] image_blocks = 2880;
+reg [13:0] image_blocks = 2880;
 wire [31:0] sd_lba;
 wire sd_wr, fault, persist_busy;
 wire [15:0] sd_buff_din;

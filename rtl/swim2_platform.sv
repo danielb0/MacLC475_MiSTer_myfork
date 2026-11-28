@@ -46,6 +46,7 @@ module swim2_platform #(
 `endif
 );
 
+wire [22:0] mount_moof_bytes;
 wire mount_valid, mount_ready, mount_hd, mount_readonly, mount_gcr, mount_sides, mount_dc42, mount_tags;
 wire release_done, release_request, loaded, motor, side, byte_tick, write_tick, tach;
 wire [6:0] track;
@@ -94,13 +95,13 @@ swim2_timing #(.CLK_HZ(CLK_HZ)) timing (
     .write_div2(setup[3]), .write_tick(write_tick)
 );
 
-swim2_subsystem drive (
+swim2_subsystem #(.CLK_HZ(CLK_HZ)) drive (
     .clk(clk), .nreset(nreset), .guest_reset(guest_reset), .ce(1'b1),
     .sel(sel), .write(write), .addr(addr), .wdata(wdata), .rdata(rdata),
     .byte_tick(byte_tick), .write_tick(write_tick), .tach(tach),
     .mount_valid(mount_valid), .mount_ready(mount_ready),
     .mount_base(24'd0), .mount_hd(mount_hd), .mount_readonly(mount_readonly),
-    .mount_gcr(mount_gcr), .mount_sides(mount_sides), .mount_dc42(mount_dc42), .mount_tags(mount_tags), .release_request(release_request),
+    .mount_gcr(mount_gcr), .mount_sides(mount_sides), .mount_dc42(mount_dc42), .mount_tags(mount_tags), .mount_moof_bytes(mount_moof_bytes), .release_request(release_request),
     .release_done(release_done), .write_enable(1'b1), .image_base(), .loaded(loaded),
     .motor(motor), .track(track), .side(side), .mode(mode), .setup(setup),
     .rd_addr(rd_addr), .rd_req(rd_req), .rd_ack(rd_ack), .rd_data(rd_data),
@@ -121,7 +122,7 @@ swim2_storage storage (
     .clk(clk), .nreset(nreset), .init(init), .sdram_sz(sdram_sz), .EXT_BUS(EXT_BUS),
     .img_mounted(img_mounted), .img_size(img_size), .img_readonly(img_readonly), .host_owned(),
     .mount_valid(mount_valid), .mount_ready(mount_ready), .mount_hd(mount_hd),
-    .mount_readonly(mount_readonly), .mount_gcr(mount_gcr), .mount_sides(mount_sides), .mount_dc42(mount_dc42), .mount_tags(mount_tags), .image_blocks(),
+    .mount_readonly(mount_readonly), .mount_gcr(mount_gcr), .mount_sides(mount_sides), .mount_dc42(mount_dc42), .mount_tags(mount_tags), .mount_moof_bytes(mount_moof_bytes), .image_blocks(),
     .release_done(release_done), .release_request(release_request),
     .rd_req(rd_req), .rd_addr(rd_addr), .rd_ack(rd_ack), .rd_data(rd_data),
     .wr_req(wr_req), .wr_addr(wr_addr), .wr_data(wr_data), .wr_ack(wr_ack),

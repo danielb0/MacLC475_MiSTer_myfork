@@ -4,7 +4,7 @@ module swim2_host_persistence (
     input        nreset,
     inout [35:0] EXT_BUS,
     input        mount_owned,
-    input [12:0] image_blocks,
+    input [13:0] image_blocks,
     input  [7:0] sd_buf_addr,
     input [15:0] sd_buf_data,
     input        sd_buf_wr,

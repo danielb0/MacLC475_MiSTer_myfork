@@ -4,7 +4,7 @@ module swim2_memory (
     input        nreset, // Global client abort; an in-flight beat still drains.
     input        init,   // Shared SDRAM bridge power-up.
     input [15:0] sdram_sz,
-    input [12:0] image_blocks,
+    input [13:0] image_blocks,
     input        cpu_req,
     input        cpu_we,
     input [26:2] cpu_addr,
@@ -52,7 +52,7 @@ reg [3:0] eligible;
 reg [21:0] offset;
 reg [15:0] word_data;
 integer i, candidate;
-wire geometry_valid = image_blocks != 0 && image_blocks <= 2880;
+wire geometry_valid = image_blocks != 0 && image_blocks <= 14'd8192;
 wire load_valid = !load_addr[0] && load_addr[21:9] < image_blocks;
 wire write_valid = !wr_addr[0] && wr_addr[21:9] < image_blocks;
 wire read_valid = rd_addr[21:9] < image_blocks;

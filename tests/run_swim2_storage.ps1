@@ -11,7 +11,7 @@ try {
         if ($LASTEXITCODE) { throw 'SWIM II storage library creation failed' }
     }
     & "$ModelSimBin/vlog.exe" -sv -work $library `
-        rtl/swim2_loader.sv rtl/dc42_header.v rtl/swim2_memory.sv rtl/swim2_storage.sv rtl/swim2_host_control.sv `
+        rtl/swim2_loader.sv rtl/dc42_header.v rtl/floppy_moof.v rtl/swim2_memory.sv rtl/swim2_storage.sv rtl/swim2_host_control.sv `
         rtl/swim2_persistence.sv rtl/swim2_host.sv rtl/swim2_host_persistence.sv rtl/swim2_host_read.sv `
         rtl/swim2_media.sv rtl/swim2_write_commit.sv `
         rtl/swim2_media/mfm_write_decoder.v rtl/swim2_media/floppy_track_decoder.v `

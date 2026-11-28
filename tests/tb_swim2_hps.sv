@@ -10,7 +10,7 @@ reg [15:0] io_din = 0;
 assign HPS_BUS[45:38] = {2'b00, clk, clk, 4'b0000};
 assign HPS_BUS[35:33] = {1'b0, io_enable, io_strobe};
 assign HPS_BUS[31:16] = io_din;
-reg [12:0] image_blocks = 2880;
+reg [13:0] image_blocks = 2880;
 wire [12:0] sd_buff_addr;
 reg [7:0] sd_buf_addr = 0;
 reg [15:0] sd_buf_data = 0;

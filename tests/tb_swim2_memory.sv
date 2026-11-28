@@ -7,7 +7,7 @@ always #TR clk_ram = ~clk_ram;
 always #TS clk = ~clk;
 reg nreset = 0, init = 1;
 reg [15:0] sdram_sz = 16'h8003;
-reg [12:0] image_blocks = 2880;
+reg [13:0] image_blocks = 2880;
 reg cpu_req = 0, cpu_we = 0;
 reg [26:2] cpu_addr = 0;
 reg [3:0] cpu_be = 0;

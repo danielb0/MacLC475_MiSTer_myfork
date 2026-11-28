@@ -3,7 +3,7 @@ module tb_swim2_persistence;
 reg clk = 0;
 always #5 clk = ~clk;
 reg nreset = 0;
-reg [12:0] image_blocks = 2880;
+reg [13:0] image_blocks = 2880;
 reg [7:0] sd_buf_addr = 0;
 reg [15:0] sd_buf_data = 0;
 reg sd_buf_wr = 0, save_valid = 0, flush_req = 0;

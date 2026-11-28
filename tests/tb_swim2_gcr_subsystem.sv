@@ -9,6 +9,7 @@ reg [7:0] wdata = 0;
 wire [7:0] rdata, mode, setup;
 reg mount_valid = 0, mount_hd = 0, mount_readonly = 0, mount_gcr = 1, mount_sides = 0;
 wire mount_dc42 = 1'b0, mount_tags = 1'b0;
+reg [22:0] mount_moof_bytes = 23'd0;
 reg release_request = 0, write_enable = 1;
 reg [23:0] mount_base = 24'h120000;
 wire mount_ready, release_done, loaded, motor, side;
@@ -37,6 +38,27 @@ floppy_track_encoder source_encoder (
 function [7:0] pattern(input integer a);
     pattern = a[7:0] ^ a[15:8] ^ a[21:16] ^ 8'h59;
 endfunction
+function [7:0] moof_byte(input [21:0] a);
+    case (a)
+        24: moof_byte = 8'd16;
+        88: moof_byte = 0;
+        256: moof_byte = 13;
+        257: moof_byte = 16;
+        260: moof_byte = 24;
+        2103808: moof_byte = 8'hd5;
+        2103809: moof_byte = 8'haa;
+        2103810: moof_byte = 8'h96;
+        default: moof_byte = 0;
+    endcase
+endfunction
+task moof_read(input [7:0] value);
+    begin
+        addr=0;
+        while (dut.controller.data_path.count == 0) cycle;
+        rd(0,value);
+    end
+endtask
+
 task check(input [31:0] actual, input [31:0] wanted);
     begin
         checks = checks + 1;
@@ -67,7 +89,7 @@ always @(posedge clk) begin
     if (!nreset) begin rd_ack <= 0; wr_ack <= 0; rd_delay <= 0; wr_delay <= 0; end
     else begin
         if (rd_req && !rd_ack) begin
-            if (rd_delay == 2) begin rd_ack <= 1; rd_data <= pattern(rd_addr); rd_delay <= 0; end
+            if (rd_delay == 2) begin rd_ack <= 1; rd_data <= mount_moof_bytes != 0 ? moof_byte(rd_addr) : pattern(rd_addr); rd_delay <= 0; end
             else rd_delay <= rd_delay + 1;
         end
         if (!rd_req && rd_ack) begin
@@ -142,7 +164,15 @@ initial begin
         check(loaded, 0); check(mount_ready, 1);
         guest_reset = 1; cycle; guest_reset = 0; repeat (2) cycle;
     end
-    $display("PASS: SWIM II GCR subsystem, %0d checks", checks);
+    // Replay a three-byte MOOF track stored in the upper half of the window.
+    mount_moof_bytes = 23'd2103811; mount_readonly = 1; mount_sides = 0;
+    check(mount_ready, 1); mount_valid = 1; cycle; mount_valid = 0; repeat (3) cycle;
+    wr(7, 8'h82); wr(4, 8'hfa); wr(4, 8'hf2);
+    wr(5, 8'h44); wr(4, 8'hf4); wr(7, 8);
+    check(motor, 1);
+    moof_read(8'hd5); moof_read(8'haa); moof_read(8'h96); moof_read(8'hd5);
+    check(read_fault, 0);
+    $display("PASS: SWIM II GCR and MOOF subsystem, %0d checks", checks);
     $finish;
 end
 initial begin

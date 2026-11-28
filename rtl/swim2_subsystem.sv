@@ -1,5 +1,5 @@
 // Staged SWIM II, one SuperDrive and decoded sector-image media path.
-module swim2_subsystem (
+module swim2_subsystem #(parameter integer CLK_HZ = 25_000_000) (
     input        clk,
     input        nreset,
     input        guest_reset,
@@ -21,6 +21,7 @@ module swim2_subsystem (
     input        mount_sides,
     input        mount_dc42,
     input        mount_tags,
+    input [22:0] mount_moof_bytes,
     input        release_request,
     output       release_done,
     input        write_enable,
@@ -114,26 +115,51 @@ reg [7:0] cache_data;
 reg [21:0] cache_addr;
 wire read_busy = rd_state != RD_IDLE;
 wire data_ready = cache_valid && cache_addr == encoded_addr;
-wire read_miss = encoder_tick && encoded_needs && !data_ready;
+wire media_moof;
+wire read_miss = !media_moof && encoder_tick && encoded_needs && !data_ready;
 assign rd_req = rd_state == RD_WAIT;
 assign mount_ready = owner_ready && mount_allowed;
 reg media_dc42, media_tags;
+reg [22:0] moof_bytes;
+assign media_moof = moof_bytes != 0;
 always @(posedge clk) begin
     if (!nreset) begin
         media_dc42 <= 0;
         media_tags <= 0;
+        moof_bytes <= 0;
     end else if (mount_valid && mount_ready) begin
         media_dc42 <= mount_dc42;
         media_tags <= mount_tags;
+        moof_bytes <= mount_moof_bytes;
     end
 end
-assign encoded_addr = (media_gcr ? gcr_addr : mfm_addr) + (media_dc42 ? 22'd84 : 22'd0);
-assign encoded_data = media_gcr ? gcr_data : mfm_data;
-assign encoded_mark = !media_gcr && mfm_mark;
-assign encoded_crc = !media_gcr && mfm_crc;
-assign encoded_needs = media_gcr ? gcr_needs : mfm_needs;
-assign encoded_index = media_gcr ? gcr_index : mfm_index;
-assign encoded_sector = media_gcr ? 5'd0 : mfm_sector;
+wire moof_cep, moof_valid, moof_mark, moof_crc, moof_index, moof_pending;
+wire [21:0] moof_addr;
+wire [7:0] moof_data;
+reg moof_delivered;
+rate_enable #(.CLK_HZ(CLK_HZ), .RATE_HZ(8_000_000)) moof_rate (
+    .clk(clk), .nreset(!encoder_reset && media_moof), .ce(1'b1), .tick(moof_cep)
+);
+floppy_moof moof_player (
+    .clk(clk), .cep(moof_cep), .active(media_moof && !encoder_reset && mounted),
+    .spinning(spinning), .track(track), .side(side && media_sides), .image_bytes(moof_bytes),
+    .hd_mfm(media_hd), .addr(moof_addr), .slot_busy(1'b0), .rd_ack(data_ready),
+    .rd_data(cache_data), .data(moof_data), .valid(moof_valid), .index(moof_index),
+    .read_pending(moof_pending), .mark(moof_mark), .crc_zero(moof_crc)
+);
+always @(posedge clk) begin
+    if (!moof_valid || encoder_reset) moof_delivered <= 0;
+    else if (ce && selected && read_active) moof_delivered <= 1;
+end
+wire media_byte_tick = media_moof ? (moof_valid && !moof_delivered) : encoder_tick;
+assign encoded_addr = media_moof ? moof_addr :
+                      ((media_gcr ? gcr_addr : mfm_addr) + (media_dc42 ? 22'd84 : 22'd0));
+assign encoded_data = media_moof ? moof_data : (media_gcr ? gcr_data : mfm_data);
+assign encoded_mark = media_moof ? moof_mark : (!media_gcr && mfm_mark);
+assign encoded_crc = media_moof ? moof_crc : (!media_gcr && mfm_crc);
+assign encoded_needs = media_moof ? moof_pending : (media_gcr ? gcr_needs : mfm_needs);
+assign encoded_index = media_moof ? moof_index : (media_gcr ? gcr_index : mfm_index);
+assign encoded_sector = (media_moof || media_gcr) ? 5'd0 : mfm_sector;
 // The controller shifts bytes even when no disk receives its write output.
 assign tx_take = setup[6] ? (tx_tick && write_active && !tx_crc) : mfm_take;
 assign written_data = setup[6] ? gcr_written_data : mfm_written_data;
@@ -144,7 +170,7 @@ swim2 controller (
     .clk(clk), .nreset(nreset && !guest_reset), .ce(ce), .sel(sel), .write(write),
     .addr(addr), .wdata(wdata), .rdata(rdata), .phase_in(4'd0), .zero_count(8'd0),
     .rddata(1'b0), .sense(sense), .context_changed(context_changed),
-    .rx_valid(encoder_tick && selected && read_active), .rx_data(encoded_data),
+    .rx_valid(media_byte_tick && selected && read_active), .rx_data(encoded_data),
     .rx_mark(encoded_mark), .rx_crc_zero(encoded_crc && !crc_bad), .rx_sector(encoded_sector),
     .rx_short(1'b0), .rx_long(1'b0), .tx_take(tx_take),
     .tx_fault(tx_tick && write_active &&
@@ -257,7 +283,7 @@ always @(posedge clk) begin
         if (encoder_reset) begin
             cache_valid <= 0;
             crc_bad <= 0;
-        end else if (encoder_tick) begin
+        end else if (encoder_tick && !media_moof) begin
             if (encoded_mark) crc_bad <= 0;
             if (encoded_needs) cache_valid <= 0;
             if (read_miss) crc_bad <= 1;
@@ -276,7 +302,7 @@ always @(posedge clk) begin
             RD_WAIT: if (rd_ack) begin
                 if (!read_discard && !encoder_reset && !write_active && !buffer_owned &&
                     rd_addr == encoded_addr &&
-                    !(encoder_tick && encoded_needs)) begin
+                    !(encoder_tick && encoded_needs && !media_moof)) begin
                     cache_data <= rd_data;
                     cache_addr <= rd_addr;
                     cache_valid <= 1;

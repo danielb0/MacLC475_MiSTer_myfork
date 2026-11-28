@@ -5,7 +5,7 @@ always #5 clk = ~clk;
 reg nreset = 0, img_mounted = 0, img_readonly = 0;
 reg [63:0] img_size = 819200;
 wire host_owned, mount_valid, mount_hd, mount_readonly, mount_gcr, mount_sides;
-wire [12:0] image_blocks;
+wire [13:0] image_blocks;
 wire [31:0] sd_lba;
 wire sd_rd, sd_ack, sd_buff_wr, mem_req, fault, busy;
 wire [12:0] sd_buff_addr;
@@ -70,7 +70,7 @@ swim2_loader dut (
     .clk(clk), .nreset(nreset), .img_mounted(img_mounted), .img_size(img_size),
     .img_readonly(img_readonly), .host_owned(host_owned), .mount_valid(mount_valid),
     .mount_ready(1'b0), .mount_hd(mount_hd), .mount_readonly(mount_readonly),
-    .mount_gcr(mount_gcr), .mount_sides(mount_sides), .mount_dc42(), .mount_tags(), .image_blocks(image_blocks),
+    .mount_gcr(mount_gcr), .mount_sides(mount_sides), .mount_dc42(), .mount_tags(), .mount_moof_bytes(), .image_blocks(image_blocks),
     .release_done(1'b0), .sd_lba(sd_lba), .sd_rd(sd_rd), .sd_ack(sd_ack),
     .sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_wr(sd_buff_wr),
     .mem_req(mem_req), .mem_addr(mem_addr), .mem_data(mem_data), .mem_ack(mem_ack),

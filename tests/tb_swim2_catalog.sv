@@ -9,6 +9,7 @@ reg [7:0] wdata = 0;
 wire [7:0] rdata, mode, setup;
 reg mount_valid = 0, mount_hd = 1, mount_readonly = 0, mount_gcr = 0, mount_sides = 1;
 wire mount_dc42 = 1'b0, mount_tags = 1'b0;
+wire [22:0] mount_moof_bytes = 23'd0;
 reg [23:0] mount_base = 0;
 reg release_request = 0, write_enable = 1;
 wire mount_ready, release_done, loaded, motor, side;

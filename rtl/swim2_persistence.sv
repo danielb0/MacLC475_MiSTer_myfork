@@ -2,7 +2,7 @@
 module swim2_persistence (
     input        clk,
     input        nreset,       // Global abort only.
-    input [12:0] image_blocks, // Stable while the media owner holds the mount.
+    input [13:0] image_blocks, // Stable while the media owner holds the mount.
     input  [7:0] sd_buf_addr,
     input [15:0] sd_buf_data,  // Even byte high, from the committer tap.
     input        sd_buf_wr,

@@ -66,7 +66,7 @@ localparam CONF_STR = {
 	"SC1,HDAVHD,Disk (ID 1);",
 	"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
 `ifdef SWIM2
-	"S6,DSKIMGIMADC4,Floppy disk;",
+	"S6,DSKIMGIMADC4MO*,Floppy disk;",
 	"O[18],Floppy Write Protect,Off,On;",
 `endif
 	"F0,ROM,Load ROM;",

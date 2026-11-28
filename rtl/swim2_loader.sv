@@ -14,7 +14,8 @@ module swim2_loader (
     output reg   mount_sides,
     output reg   mount_dc42,
     output reg   mount_tags,
-    output reg [12:0] image_blocks,
+    output reg [22:0] mount_moof_bytes,
+    output reg [13:0] image_blocks,
     input        release_done,
     output [31:0] sd_lba,
     output       sd_rd,
@@ -58,7 +59,9 @@ wire dc42_size_ok = img_size == 64'd409684 || img_size == 64'd419284 ||
                     img_size == 64'd819284 || img_size == 64'd838484 ||
                     img_size == 64'd737364 || img_size == 64'd1474644;
 reg [63:0] file_size;
-reg check_dc42;
+reg check_dc42, check_moof;
+wire moof_size_ok = img_size >= 64'd1536 && img_size <= 64'd4194304;
+wire moof_sig, moof_valid, moof_ds, moof_hd;
 wire dc42_valid, dc42_tags;
 wire [7:0] dc42_format;
 wire capture = (state == SD_REQ || state == SD_TRANSFER) && sd_ack && sd_buff_wr;
@@ -68,6 +71,13 @@ dc42_header disk_header (
     .write_word(capture && sector == 0 && sd_buff_addr < 13'd42),
     .word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(file_size),
     .valid(dc42_valid), .has_tags(dc42_tags), .disk_format(dc42_format), .data_bytes()
+);
+
+moof_header moof_info (
+    .clk(clk), .clear(!nreset || state == IDLE),
+    .write_word(capture && sector == 0 && sd_buff_addr < 13'd11),
+    .word_addr(sd_buff_addr[7:0]), .word_data(sd_buff_dout), .file_size(file_size),
+    .signature(moof_sig), .valid(moof_valid), .double_sided(moof_ds), .hd_mfm(moof_hd)
 );
 
 wire cancelling = cancel || cancelled;
@@ -109,6 +119,8 @@ always @(posedge clk) begin
         mount_tags <= 0;
         file_size <= 0;
         check_dc42 <= 0;
+        check_moof <= 0;
+        mount_moof_bytes <= 0;
         image_blocks <= 0;
     end else begin
         if (cancel && state != IDLE && state != LIVE) cancelled <= 1;
@@ -122,17 +134,19 @@ always @(posedge clk) begin
             IDLE: begin
                 cancelled <= 0;
                 if (img_mounted && !cancel) begin
-                    faulted <= img_size != 0 && !(geometry_ok || dc42_size_ok);
-                    if (geometry_ok || dc42_size_ok) begin
+                    faulted <= img_size != 0 && !(geometry_ok || dc42_size_ok || moof_size_ok);
+                    if (geometry_ok || dc42_size_ok || moof_size_ok) begin
                         file_size <= img_size;
                         check_dc42 <= dc42_size_ok;
+                        check_moof <= !geometry_ok && !dc42_size_ok;
+                        mount_moof_bytes <= 0;
                         mount_dc42 <= 0;
                         mount_tags <= 0;
                         mount_hd <= img_size == 64'd1474560;
                         mount_readonly <= img_readonly;
                         mount_gcr <= img_size == 64'd409600 || img_size == 64'd819200;
                         mount_sides <= img_size != 64'd409600;
-                        image_blocks <= img_size[21:9] + {12'd0, |img_size[8:0]};
+                        image_blocks <= img_size[22:9] + {13'd0, |img_size[8:0]};
                         sector <= 0;
                         state <= SD_START;
                     end
@@ -161,11 +175,17 @@ always @(posedge clk) begin
                 if (host_ack && host_error) result_failed <= 1;
                 if (!host_ack) begin
                     if (cancelling) state <= CANCEL_DRAIN;
-                    else if (result_failed || transfer_bad || (check_dc42 && sector == 0 && !dc42_valid)) begin
+                    else if (result_failed || transfer_bad || (sector == 0 && !moof_valid && (moof_sig || check_moof || (check_dc42 && !dc42_valid)))) begin
                         faulted <= 1;
                         state <= FAILED;
                     end else begin
-                        if (check_dc42 && sector == 0) begin
+                        if (sector == 0 && moof_valid) begin
+                            mount_hd <= moof_hd;
+                            mount_gcr <= !moof_hd;
+                            mount_sides <= moof_ds;
+                            mount_readonly <= 1;
+                            mount_moof_bytes <= file_size[22:0];
+                        end else if (check_dc42 && sector == 0) begin
                             mount_dc42 <= 1;
                             mount_tags <= dc42_tags;
                             mount_hd <= dc42_format == 8'd3;
@@ -190,7 +210,7 @@ always @(posedge clk) begin
                 end
             end
             NEXT: if (cancelling) state <= CANCEL_DRAIN;
-                  else if (sector + 13'd1 == image_blocks) state <= FENCE;
+                  else if ({1'b0, sector} + 14'd1 == image_blocks) state <= FENCE;
                   else begin sector <= sector + 1'b1; state <= SD_START; end
             FENCE: if (cancelling) state <= CANCEL_DRAIN;
                    else if (!mem_busy && !mem_ack && !sd_ack && !host_ack) state <= OFFER;

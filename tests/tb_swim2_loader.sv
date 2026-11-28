@@ -5,7 +5,8 @@ always #5 clk = ~clk;
 reg nreset = 0, img_mounted = 0, img_readonly = 0;
 reg [63:0] img_size = 0;
 wire host_owned, mount_valid, mount_hd, mount_readonly, mount_gcr, mount_sides, mount_dc42, mount_tags;
-wire [12:0] image_blocks;
+wire [22:0] mount_moof_bytes;
+wire [13:0] image_blocks;
 reg mount_ready = 0, release_done = 0;
 wire [31:0] sd_lba;
 wire sd_rd;
@@ -36,7 +37,11 @@ function [15:0] pattern(input [21:0] address);
         pattern = {a, z};
         if (dc42_case != 0 && address < 84) begin
             case (address)
-                0: pattern = 16'h0144; // Pascal name
+                0: if (dc42_case == 3) pattern = 16'h4d4f; else pattern = 16'h0144;
+                2: if (dc42_case == 3) pattern = 16'h4f46; else pattern = 0;
+                4: if (dc42_case == 3) pattern = 16'hff0a; else pattern = 0;
+                6: if (dc42_case == 3) pattern = 16'h0d0a; else pattern = 0;
+                20: if (dc42_case == 3) pattern = 16'h0103; else pattern = 0;
                 64: pattern = 16'h0006;
                 66: pattern = 16'h4000; // 409600 data bytes
                 68: pattern = 16'h0000;
@@ -146,6 +151,17 @@ endtask
 
 initial begin
     reset_loader;
+    dc42_case = 3;
+    mount_image(4194304, 0);
+    check(image_blocks, 8192);
+    host_block(0);
+    while (!sd_rd) cycle;
+    check(sd_lba, 1); check(writes, 256); check(fault, 0);
+    check(mount_hd, 1); check(mount_readonly, 1); check(mount_gcr, 0);
+    check(mount_sides, 1); check(mount_moof_bytes, 4194304);
+    dc42_case = 0;
+
+    reset_loader;
     dc42_case = 1;
     mount_image(419284, 0);
     check(image_blocks, 819);
@@ -166,7 +182,11 @@ initial begin
 
     reset_loader;
     mount_image(0, 0); check(host_owned, 0); check(fault, 0); check(sd_rd, 0);
-    mount_image(409601, 0); check(host_owned, 0); check(fault, 1); check(sd_rd, 0);
+    mount_image(409601, 0); check(host_owned, 1);
+    host_block(0);
+    while (!fault) cycle;
+    check(writes, 0); check(mount_valid, 0);
+    reset_loader;
     mount_image(64'h1000000064000, 0); check(host_owned, 0); check(fault, 1);
     mount_image(737280, 1); check(host_owned, 1); check(image_blocks, 1440);
     check(mount_readonly, 1); check(mount_gcr, 0); check(mount_hd, 0);
@@ -250,7 +270,7 @@ initial begin
     mem_busy = 0; cycle; check(host_owned, 0);
     mount_image(819200, 1); check(host_owned, 1); check(image_blocks, 1600);
     check(mount_gcr, 1); check(mount_sides, 1); check(mount_readonly, 1);
-    $display("PASS: SWIM II raw and DC42 loader, %0d checks, complete 400K image", checks);
+    $display("PASS: SWIM II raw, DC42 and MOOF loader, %0d checks, complete 400K image", checks);
     $finish;
 end
 initial begin #100000000; $fatal(1, "timeout"); end

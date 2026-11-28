@@ -24,7 +24,7 @@ try {
     if ($LASTEXITCODE) { throw 'SWIM II platform declaration ordering failed' }
     $sources = @(Get-ChildItem rtl/swim2*.sv | ForEach-Object { $_.FullName })
     $sources += @(Get-ChildItem rtl/swim2_media/*.v | ForEach-Object { $_.FullName })
-    & "$ModelSimBin/vlog.exe" -sv -work $library $ordered rtl/dc42_header.v $sources `
+    & "$ModelSimBin/vlog.exe" -sv -work $library $ordered rtl/dc42_header.v rtl/floppy_moof.v $sources `
         tests/tb_swim2_bus.sv tests/tb_swim2_timing.sv tests/tb_swim2_platform.sv
     if ($LASTEXITCODE) { throw 'SWIM II platform compilation failed' }
     foreach ($testBench in $Bench) {

@@ -16,7 +16,7 @@ try {
         if ($LASTEXITCODE) { throw 'SWIM II library creation failed' }
     }
     & "$ModelSimBin/vlog.exe" -sv -work $library rtl/swim2_control.sv rtl/swim2_data.sv rtl/swim2.sv `
-        rtl/swim2_mfm_write.sv rtl/swim2_drive.sv rtl/swim2_write_commit.sv rtl/swim2_media.sv rtl/swim2_subsystem.sv rtl/swim2_persistence.sv `
+        rtl/swim2_mfm_write.sv rtl/swim2_drive.sv rtl/swim2_write_commit.sv rtl/swim2_media.sv rtl/swim2_subsystem.sv rtl/rate_enable.sv rtl/swim2_persistence.sv `
         rtl/swim2_media/mfm_track_encoder.v rtl/swim2_media/mfm_write_decoder.v `
         rtl/swim2_media/floppy_track_encoder.v rtl/swim2_media/floppy_track_decoder.v `
         tests/tb_swim2_control.sv tests/tb_swim2_data.sv tests/tb_swim2_registers.sv `
@@ -25,7 +25,7 @@ try {
         tests/tb_swim2_persistence.sv tests/tb_swim2_persistence_media.sv tests/tb_swim2_catalog.sv
     if ($LASTEXITCODE) { throw 'SWIM II compilation failed' }
     & "$ModelSimBin/vlog.exe" -sv -work $library rtl/swim2_host.sv rtl/swim2_host_persistence.sv tests/tb_swim2_host.sv `
-        rtl/swim2_loader.sv rtl/dc42_header.v tests/tb_swim2_loader.sv tests/tb_swim2_loader_cancel.sv `
+        rtl/swim2_loader.sv rtl/dc42_header.v rtl/floppy_moof.v tests/tb_swim2_loader.sv tests/tb_swim2_loader_cancel.sv `
         rtl/swim2_host_read.sv tests/tb_swim2_host_read.sv `
         rtl/swim2_host_control.sv tests/tb_swim2_host_control.sv tests/tb_swim2_cancel_feedback.sv
     if ($LASTEXITCODE) { throw 'SWIM II host compilation failed' }

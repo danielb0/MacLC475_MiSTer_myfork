@@ -31,7 +31,7 @@ try {
         if ($LASTEXITCODE) { throw 'SWIM II hps library creation failed' }
     }
     & "$ModelSimBin/vlog.exe" -sv -work $library local/tests/hps_io_swim2_test.sv `
-        rtl/swim2_persistence.sv rtl/swim2_host.sv rtl/swim2_host_persistence.sv rtl/swim2_loader.sv rtl/dc42_header.v rtl/swim2_host_read.sv rtl/swim2_host_control.sv `
+        rtl/swim2_persistence.sv rtl/swim2_host.sv rtl/swim2_host_persistence.sv rtl/swim2_loader.sv rtl/dc42_header.v rtl/floppy_moof.v rtl/swim2_host_read.sv rtl/swim2_host_control.sv `
         tests/tb_swim2_hps.sv tests/tb_swim2_loader_hps.sv
     if ($LASTEXITCODE) { throw 'SWIM II hps compilation failed' }
     foreach ($bench in @('tb_swim2_hps', 'tb_swim2_loader_hps')) {
