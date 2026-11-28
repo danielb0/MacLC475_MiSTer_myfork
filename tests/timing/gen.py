@@ -295,6 +295,24 @@ def build(mode):
     test("calls 4 deep, leaf MOVEA.L (A7)+,A0 / JMP (A0)", 16, 27, nop, calls(c_jmp), suite=4)
     test("call 1 deep, leaf TRAP #0 / RTS (UM 7 + 29)", 16, 36, nop, calls(0x3A0), suite=4)
     test("call 1 deep, leaf MOVEA.L (A7)+,A0 / JMP (A0)", 16, 6, nop, calls(0x3E0), suite=4)
+    # Norton's Function loop (sampled on the board): MOVE.W D5,(A7) / MOVE.L D4,-(A7) /
+    # MOVE.B D6,-(A7) / JSR d16(PC) / MOVE.B D0,D6, the callee LINK A6,#0 /
+    # MOVE.B 8(A6),D0 / UNLK A6 / RTS.  UM 1+1+1+6+1 + 3+1+2+5 = 21.
+    stub(0x4C0, 0x4E56, 0x0000, 0x102E, 0x0008, 0x4E5E, 0x4E75)
+    def fcall():
+        for _ in range(16):
+            emit(0x3E85, 0x2F04, 0x1F06, 0x4EBA)
+            emit((0x4C0 - st["pc"]) & 0xFFFF, 0x1C00)
+        emit(0x4FEF, 96)                                # LEA 96(A7),A7 (as Norton's loop does)
+    test("Function call: 3 stack moves/JSR d16(PC)/LINK/MOVE.B/UNLK/RTS", 16, 21, nop, fcall, suite=4)
+    stub(0x4D0, 0x4E56, 0x0000, 0x4E5E, 0x4E75)
+    def jlu():
+        for _ in range(16): emit(0x4EBA, (0x4D0 - (st["pc"] + 2)) & 0xFFFF)
+    test("JSR d16(PC) / LINK A6,#0 / UNLK / RTS (UM 6+3+2+5)", 16, 16, nop, jlu, suite=4)
+    def jrts():
+        for _ in range(16): emit(0x4EBA, (0x380 - (st["pc"] + 2)) & 0xFFFF)
+    test("JSR d16(PC) / RTS (UM 6+5)", 16, 11, nop, jrts, suite=4)
+    test("LINK A6,#0 / UNLK A6", 16, 5, nop, rep(16, 0x4E56, 0x0000, 0x4E5E), suite=4)
     # a three-word loop at each place in a half-line
     for off in (0, 2, 4, 6):
         def su(off=off):
