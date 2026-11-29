@@ -133,7 +133,10 @@ module ap68040_dmu
 	// An instruction with no memory access in DC1 does not wait there for
 	// the engine (a fill, a push, a store's job): it has nothing to look up.
 	// 0: it waits as a memory access does.
-	parameter bit          FREE_DC1 = 1
+	parameter bit          FREE_DC1 = 1,
+	// LB_LD answers a load from the beat arriving this clock as well as the
+	// beats already collected (see lb_beat).  0: collected beats only.
+	parameter bit          LB_BEAT = 1
 )
 (
 	input  logic        clk,
@@ -937,6 +940,9 @@ wire         e_fset = e_early || e_ig != 2'd0;
 // the same translation and cache mode, whatever DC1's lookup saw
 logic [27:0] lb_va;
 logic        lb_s, lb_ok;
+// LB_BEAT: the clock after an answered load's fill installed its line; the
+// line is still whole in bo_line (no bus job has started since)
+logic        lb_post;
 logic  [2:0] lb_fc;
 logic        e_kill;              // the DC2 job's uop was discarded
 logic        sp_job;              // the DC2 job is a fast split read
@@ -1138,8 +1144,19 @@ wire fast_wait = m2.r.v && m2.fast && !m2_ph2 && (hzf || (dw && !dwp && dw_set =
 // first, before DC2's job -- the bus sees a store before a younger load's
 // access, whatever the timing)
 wire ex_st    = m3.r.v && (m3.r.mem != M_LD);
+// LB_BEAT: a load of that line whose lookup was spent (it passed DC1 on
+// lb_adv1 and reached DC2 as the fill ended, too late for the buffer's answer
+// in E_BUS_W) is answered from bo_line in the clock after the install,
+// instead of a job that looks the line up again (E_S_XL, 9 clocks more).
+// Not with an older store in EX or WB (WB writes the cache, not bo_line).
+wire lb_post_ans = LB_BEAT && lb_post && lb_ok && (e_st == E_IDLE) && !sn_frz &&
+                   m2.r.v && !m2.x.ok && m2.r.mem == M_LD && m2.r.msz != SZ_Q && !m2.split && !m2_ph2 &&
+                   !e_job && !e_dc2_done && !kill_now &&
+                   m2.r.fc == lb_fc && m2.r.ack == 2'd0 && !m2.r.lock && !m2.r.pastc &&
+                   m2.r.smode == lb_s && m2.r.a[31:4] == lb_va &&
+                   !(m3.r.v && m3.r.mem != M_LD) && !(m4.r.v && m4.r.mem != M_LD);
 wire dc2_slow = m2.r.v && !fast_now && !fast_wait && !(st_simple && !e_job) && !e_dc2_done && !e_job &&
-                !ex_st;
+                !ex_st && !lb_post_ans;
 wire wb_slow  = wb_st && !wb_fast && !wb_fs && !wfs_p1 && !e_wst_done && !m4.pre;
 // A store leaving EX whose WB job would be E_IDLE's plain bus write (a
 // miss or the cache off, one part, not locked, not MOVE16): its job is
@@ -1237,6 +1254,12 @@ wire        fill_late_ok = (m2.r.mem == M_ST) ? (bo_got != 4'd0)
                                               : ((fill_need & ~bo_got) == 4'd0);
 // LB_LD: the long words DC2's load needs (one line: not split)
 wire  [3:0] lb_last = m2.r.a[3:0] + {1'b0, nbytes(m2.r.msz)} - 4'd1;
+// LB_BEAT: ... and from the beat arriving this clock: the line's last beat
+// (its TA ends the fill, the engine installing the line and going idle)
+// otherwise never answers, and a load needing it took the engine's full
+// lookup again (E_S_XL) after the install.  A 4-byte scan after a miss
+// needs the last beat at its third load.  0: collected beats only.
+wire  [3:0] lb_beat = (LB_BEAT && b_rvalid && bo.line && bo.rd) ? (4'b0001 << b_rbeat) : 4'd0;
 wire  [3:0] lb_need = ((4'b1111 << m2.r.a[3:2]) & (4'b1111 >> (2'd3 - lb_last[3:2])));
 
 //--------------------------------------------------------------------------
@@ -1361,7 +1384,7 @@ always_ff @(posedge clk) begin
 		e_dc2_done <= 1'b0; e_wst_done <= 1'b0; e_wq <= 1'b0; e_exw <= 1'b0;
 		e_ldata <= '0; e_flt <= 1'b0; e_faddr <= '0; e_fssw <= '0;
 		e_part <= 1'b0; e_x <= '0; e_va <= '0; e_n <= '0; e_acc <= '0; e_fromline <= 1'b0; e_fillhit <= 1'b0;
-		e_early <= 1'b0; e_ig <= 2'd0;
+		e_early <= 1'b0; e_ig <= 2'd0; lb_post <= 1'b0;
 		e_breq <= 1'b0;
 		bo <= '0; bo_wd <= '0; bo_line <= '0; bo_err <= 1'b0; bo_rd <= '0;
 		bo_avec <= 1'b0; bo_tci <= 1'b0; bo_left <= '0; bo_pn <= '0; bo_pa <= '0;
@@ -1634,6 +1657,12 @@ always_ff @(posedge clk) begin
 		if (tw_busy) f_set <= tw_da[CSH:4];   // (lv_ra: the walk's set)
 
 		if (e_ig != 2'd0) e_ig <= e_ig - 2'd1;   // (EARLY_LD: set below at an install)
+		lb_post <= 1'b0;                          // (LB_BEAT: set below at an install)
+		if (lb_post_ans) begin
+			e_ldata    <= take(bo_line, m2.r.a[3:0], nbytes(m2.r.msz));
+			e_flt      <= 1'b0;
+			e_dc2_done <= 1'b1;
+		end
 
 		//--------------------------------------------------------------
 		// engine (frozen while the snooper has the cache)
@@ -2585,6 +2614,7 @@ always_ff @(posedge clk) begin
 				// bus error (no exception: what it needed arrived, MC68040UM
 				// 7.6.1) or TCI leaves the line unallocated, as above
 				e_early <= 1'b0; e_ig <= 2'd1;
+				lb_post <= !bo_err && !bo_tci;
 				e_st    <= E_IDLE;
 			end
 			else if (bo_err && fill_late_ok) begin
@@ -2723,8 +2753,11 @@ always_ff @(posedge clk) begin
 			    m2.r.fc == lb_fc && m2.r.ack == 2'd0 && !m2.r.lock && !m2.r.pastc &&
 			    m2.r.smode == lb_s && m2.r.a[31:4] == lb_va &&
 			    !(m3.r.v && m3.r.mem != M_LD) && !(m4.r.v && m4.r.mem != M_LD) &&
-			    ((lb_need & ~bo_got) == 4'd0)) begin
-				e_ldata    <= take(bo_line, m2.r.a[3:0], nbytes(m2.r.msz));
+			    ((lb_need & ~(bo_got | lb_beat)) == 4'd0)) begin
+				logic [127:0] ln;
+				ln = bo_line;
+				if (lb_beat != 4'd0) ln[127 - 32*b_rbeat -: 32] = b_rdata;
+				e_ldata    <= take(ln, m2.r.a[3:0], nbytes(m2.r.msz));
 				e_flt      <= 1'b0;
 				e_dc2_done <= 1'b1;
 			end
@@ -2835,6 +2868,7 @@ always_ff @(posedge clk) begin
 					vp_lwe = 1'b1; vp_lv = 1'b1; vp_dwe = 1'b1; vp_dv = 1'b0;
 					rrc     <= rrc + 2'd1;
 					e_early <= 1'b0; e_ig <= 2'd1;
+					lb_post <= 1'b1;
 					steal   <= 1'b0;
 					e_st    <= E_IDLE;
 				end

@@ -952,3 +952,54 @@ LC 475's RAM timing; the estimate noted above is 10 (4-2-2-2).
   timeout), DC1 letting memory accesses past a busy engine too (memsweep
   20 of 48 fail; the directed tests did not see either). Not yet on the
   board.
+
+## 33. The line buffer answers from the arriving beat and just after the install
+
+- **Documented:** MC68040UM 4.6.1: the line read buffer's data is
+  available to the IU as it arrives.
+- **Before:** on the board, build 32 (changelog 32) took Norton's Sort
+  from 0.888 to 0.865, the one test that fell. Its hot code (sampled at
+  $011BC486, 76% of the window) is a quicksort partition: `ADDQ.L #4,A3 /
+  CMP.L (A3),D5 / BHI` up, `SUBQ.L #4,A2 / CMP.L (A2),D5 / BLS` down, a
+  three-move swap. FREE_DC1 let the `ADDQ`/`SUBQ` leave DC1 during a fill,
+  so the load behind it now passed DC1 on the line-buffer path (LB_LD)
+  instead of waiting in AG. A 4-byte scan after a miss needs the line's
+  last beat at its third load, and the buffer never answered that beat:
+  it answered only beats already collected, and the last beat's TA ends
+  the fill (the install, the engine idle). A load arriving in DC2 as the
+  fill ended had its lookup spent too. Either way it took the engine's
+  full lookup again (E_S_START, E_S_XL, E_S_XLW, E_S_XL2, E_S_ACT, E_S_RD,
+  ...): about 11 clocks for a load the line buffer held.
+- **Change** (`ap68040_dmu.sv`), `LB_BEAT`:
+  - The line buffer's answer counts the beat arriving this clock with the
+    collected ones (`lb_beat`), its long word merged from the bus.
+  - In the clock after an answered load's fill installs its line
+    (`lb_post`), a load of that line with a spent lookup is answered from
+    `bo_line`, still whole, and no job is started for it (`lb_post_ans`
+    in `dc2_slow`). Not with an older store in EX or WB, as for the
+    buffer's answer.
+- **Bench:** set 5 gains Norton's partition loop, its code and alignment
+  as sampled: 2048 random longs (a fixed generator), one partition about
+  their median, with the cache emptied first and with it warm and dirty
+  from the copy; the result checked (every long below where A3 ended
+  under the pivot, every one from it on not; else `BRA.S *`, a timeout).
+  And three checked cases of a store into a line being filled and a load
+  of what it stored (a miss, `MOVE.L D1,d(A1)`, `MOVE.L d(A1),D2` for d
+  = 4, 8, 12).
+- **After** (clocks for one partition, cache emptied first; build 31,
+  build 32, this change): ideal memory 26,474 -> 28,202 -> 24,990;
+  board-like memory (4 waits, 1 a beat) 31,566 -> 30,133 -> 28,333. Sets
+  1-5 as before.
+- **Off:** `LB_BEAT = 0`.
+- **Verified:** tests/timing sets 1-5; run_cpu040 smoke, lc040, machine,
+  mmu, profile; memsweep seeds 1-60 (360 runs) pass; set 5 also with 4/1,
+  2/2 and 1/0 waits. Planted faults: the arriving beat not merged into the
+  answer (the machine test stops; set 5 times out with board-like waits;
+  memsweep did not see it). Not caught by any test, kept as safeguards:
+  `lb_post_ans` without its line match, and without the older-store
+  exclusion -- nor, the same, LB_LD's own exclusion (unchanged): a store
+  to the filling line cannot be past DC2 ahead of such a load (its lookup
+  is stale until the install, and a store older than the miss would have
+  allocated the line itself), and a load with a lookup spent otherwise (an
+  ATC miss) is not lined up with that clock by any test. Not yet on the
+  board.

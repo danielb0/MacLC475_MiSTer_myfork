@@ -360,6 +360,31 @@ def build(mode):
          fillc(0x2010), walkw(0x2011, 0xD480, 0x5282, 0x5282, 0x5282, 0x5282, 0x5282, 0x5282), suite=4)
     test("miss, then the next long word: MOVE.L (A1),D0 / MOVE.L 4(A1),D2 / LEA / DBRA", 64, -1,
          fillc(0x2010), walkw(0x2011, 0x2429, 0x0004), suite=4)
+    # Norton's Sort, its partition loop as sampled on the board (the code at
+    # $011BC486..9E, aligned as there): 2048 random longs copied to $7C000,
+    # partitioned once about their median (in D3: D5 is the harness's count).  Sentinels below and above.
+    import random
+    rnd = random.Random(475)
+    data = [rnd.getrandbits(32) for _ in range(2048)]
+    for i, v in enumerate(data): put32(0x78000 + 4*i, v)
+    piv = sorted(data)[1024]
+    put32(0x7BFFC, 0); put32(0x7E000, 0xFFFFFFFF)
+    # the partition checked (from A3, where it ended): every long below A3
+    # under the pivot, every one from A3 on not; else BRA.S * (a TIMEOUT)
+    def srt_chk():
+        emit(0x41F9, 0x0007, 0xC000,                    # LEA $7C000,A0
+             0xB1CB, 0x6406, 0xB698, 0x62F8, 0x60FE,   # below A3: CMP.L (A0)+,D3 / BHI
+             0xB1FC, 0x0007, 0xE000, 0x6406, 0xB698, 0x63F4, 0x60FE)   # from A3: BLS
+    def srt_set(cold):
+        def f():
+            if not cold: srt_chk()                      # the cold case's result
+            emit(0x41F9, 0x0007, 0x8000, 0x43F9, 0x0007, 0xC000, 0x323C, 0x07FF, 0x22D8, 0x51C9, 0xFFFC)
+            if cold: emit(0xF478)
+            emit(0x263C, piv >> 16, piv & 0xFFFF, 0x47F9, 0x0007, 0xC000, 0x45F9, 0x0007, 0xDFFC)
+            while (st["pc"] + 8) % 16 != 2: emit(0x7000)
+        return f
+    srt_body = lambda: emit(0x600A, 0x2813, 0x2692, 0x2484, 0x6002, 0x588B, 0xB693, 0x62FA,
+                            0x6002, 0x598A, 0xB692, 0x63FA, 0xB5CB, 0x62E6)
     def t4(name, um, *ws, units=N, setup=nop): test(name, units, um, setup, rep(units, *ws), suite=4)
     t4("ADDQ.L #1,(A0) / MOVE.L 4(A0),D0 (same line, other bytes)", 2, 0x5290, 0x2028, 4, setup=lea_a0)
     t4("MOVE.L D1,(A0) / MOVE.L 4(A0),D0 (same line, other bytes)", 2, 0x2081, 0x2028, 4, setup=lea_a0)
@@ -382,6 +407,19 @@ def build(mode):
     usp = lambda: emit(0x41F9, 0x0000, 0x7800, 0x4E60)  # LEA $7800,A0 / MOVE A0,USP
     test("RTE to user mode, then MOVE.L D7,-(A7) to the USP (TRAP #3/#4)", 8, -1, usp,
          rep(8, 0x4E43, 0x2F07, 0x4E44), suite=5)
+    test("sort line partition, cache emptied first", 1, -1, srt_set(True), srt_body, suite=5)
+    test("sort line partition, after the copy (warm, dirty)", 1, -1, srt_set(False), srt_body, suite=5)
+    test("sort line partition, result checked", 1, -1, srt_chk, nop, suite=5)
+    # a store into a line being filled, then a load of what it stored: a
+    # miss (MOVE.L (A1),D0), MOVE.L D1,d(A1), MOVE.L d(A1),D2, checked
+    # (a wrong value: BRA.S *, a TIMEOUT); 64 lines at $70000, cache emptied
+    def stld(d):
+        st_set = lambda: emit(0xF478, 0x43F9, 0x0007, 0x0000, 0x223C, 0xA5A5, 0x0000, 0x383C, 0x003F)
+        body = lambda: emit(0x2011, 0x2341, d, 0x2429, d, 0xB481, 0x6702, 0x60FE, 0x5281,
+                            0x43E9, 0x0010, 0x51CC, 0xFFE8)
+        test("line filling: miss, MOVE.L D1,%d(A1), MOVE.L %d(A1),D2, checked" % (d, d), 64, -1,
+             st_set, body, suite=5)
+    for d in (4, 8, 12): stld(d)
     emit(0x7E7F, 0x23C7, MARK >> 16, MARK & 0xFFFF)     # marker $7F: end of pass
     emit(0x5386)                                        # SUBQ.L #1,D6
     emit(0x6600, (top - (st["pc"] + 2)) & 0xFFFF)       # BNE.W top
