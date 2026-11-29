@@ -78,6 +78,21 @@ module sdram_beat32 #(
 	input      [31:0] wp_data,
 	output            wq_room,       // at least two free slots
 
+	// Scanout read port (clk_ram; rtl/vram_scan.sv).  A request is a
+	// 16-byte line, read as a BL8 burst like a CPU fill but into its own
+	// outputs: the CPU's retained line is not touched.  sc_req is held until
+	// sc_take; it goes only when no write is queued and no CPU read waits,
+	// unless sc_urgent, when it goes first.  One longword a sc_wvalid pulse
+	// (sc_widx its place in the line), sc_done with the last.
+	input             sc_req,
+	input      [26:4] sc_addr,
+	input             sc_urgent,
+	output            sc_take,       // combinational: taken at this edge
+	output reg        sc_wvalid = 0,
+	output reg  [1:0] sc_widx   = 0,
+	output reg [31:0] sc_wdata  = 0,
+	output reg        sc_done   = 0,
+
 	// SDRAM pins
 	inout      [15:0] SDRAM_DQ,
 	output     [12:0] SDRAM_A,
@@ -206,6 +221,8 @@ reg [31:0] hold     = 0;
 reg [31:0] line_hold [0:3];
 reg        ack_tgl  = 0;
 reg        line_done_tgl = 0;
+reg        sc_act   = 0;             // clk_ram: the read in flight is the scanout's
+reg [15:0] sc_hi    = 0;             // its longword's first half
 
 wire [15:0] dout;
 wire        ready;
@@ -332,10 +349,33 @@ wire wr = busy_r &&  we_ram;
 
 wire [1:0] rd_slot = a_ram[3:2] + rd_word[2:1];
 
-always @(posedge clk_ram) begin
-	ready_d  <= ready;
+// the scanout's burst starts at this edge: the engine is free, and nothing
+// of the CPU's waits or the line is running late (the branch below)
+assign sc_take = !busy_r && sc_req &&
+                 (sc_urgent || ((wq_wp_handoff == wq_rp) && (req_handoff == req_seen)));
 
-	if (rd_burst) begin
+always @(posedge clk_ram) begin
+	ready_d   <= ready;
+	sc_wvalid <= 0;
+	sc_done   <= 0;
+
+	if (rd_burst && sc_act) begin
+		// the scanout's burst: a longword every second halfword
+		if (!rd_word[0]) sc_hi <= dout;
+		else begin
+			sc_wvalid <= 1;
+			sc_widx   <= rd_word[2:1];
+			sc_wdata  <= {sc_hi, dout};
+		end
+		if (rd_word == 3'd7) begin
+			rd_burst <= 0;
+			busy_r   <= 0;
+			sc_act   <= 0;
+			sc_done  <= 1;
+		end
+		else rd_word <= rd_word + 1'b1;
+	end
+	else if (rd_burst) begin
 		if (!rd_word[0]) line_hold[rd_slot][31:16] <= dout;
 		else begin
 			line_hold[rd_slot][15:0] <= dout;
@@ -356,7 +396,17 @@ always @(posedge clk_ram) begin
 		else rd_word <= rd_word + 1'b1;
 	end
 	else if (!busy_r) begin
-		if (wq_wp_handoff != wq_rp) begin
+		if (sc_take) begin
+			// the scanout: when nothing of the CPU's waits, or first when
+			// its line is running late
+			acc      <= 0;
+			rd_word  <= 0;
+			busy_r   <= 1;
+			sc_act   <= 1;
+			a_ram    <= {sc_addr, 2'b00};
+			we_ram   <= 0;
+		end
+		else if (wq_wp_handoff != wq_rp) begin
 			acc      <= 0;
 			rd_word  <= 0;
 			busy_r   <= 1;
@@ -379,7 +429,8 @@ always @(posedge clk_ram) begin
 	end
 	else if (ready && !ready_d) begin
 		if (!we_ram) begin
-			line_hold[a_ram[3:2]][31:16] <= dout;
+			if (sc_act) sc_hi <= dout;
+			else line_hold[a_ram[3:2]][31:16] <= dout;
 			rd_word  <= 1;
 			rd_burst <= 1;
 		end

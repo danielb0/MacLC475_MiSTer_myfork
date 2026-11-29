@@ -78,6 +78,9 @@ module dafb
 	output reg        vid_line_req,
 	output reg [20:0] vid_line_addr,
 	output reg        vid_line_swap,
+	// the line's visible bytes (H_ACT at the current depth, at most 2 KB),
+	// registered with vid_line_addr: what the SDRAM scanout fetches
+	output reg [11:0] vid_line_bytes,
 
 	output  [7:0] vga_r,
 	output  [7:0] vga_g,
@@ -517,6 +520,14 @@ assign vga_vb = vb_r;
 // next line's base offset: (vcnt+1) * stride, tracked incrementally
 reg [21:0] line_base_next;
 
+// the visible bytes of a line at the current depth (24 bpp: four a pixel)
+wire [12:0] line_bytes_full = (mode_v == 3'd0) ? {5'd0, H_ACT[10:3]} :
+                              (mode_v == 3'd1) ? {4'd0, H_ACT[10:2]} :
+                              (mode_v == 3'd2) ? {3'd0, H_ACT[10:1]} :
+                              (mode_v == 3'd3) ? {2'd0, H_ACT} :
+                              (mode_v == 3'd5) ? {1'b0, H_ACT, 1'b0} :
+                                                 {H_ACT, 2'b00};
+
 always @(posedge clk_vid) begin
 	if (!nreset_vid) begin
 		hcnt <= 0; vcnt <= 0;
@@ -530,6 +541,7 @@ always @(posedge clk_vid) begin
 		vid_line_req <= 1'b0;
 		vid_line_addr <= 21'd0;
 		vid_line_swap <= 1'b0;
+		vid_line_bytes <= 12'd0;
 	end
 	else begin
 		vid_line_req  <= 1'b0;
@@ -554,6 +566,7 @@ always @(posedge clk_vid) begin
 				vid_line_addr <= fb_base_v + line_base_next[20:0];
 				vid_line_req  <= 1'b1;
 			end
+			vid_line_bytes <= (line_bytes_full > 13'd2048) ? 12'd2048 : line_bytes_full[11:0];
 		end
 
 		// outputs registered once, so blanks/syncs stay pixel-aligned

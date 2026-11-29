@@ -611,6 +611,7 @@ wire  [9:0] vid_col_word;                  // DDR3 VRAM scanline handshake
 wire        vid_line_req;
 wire [20:0] vid_line_addr;
 wire        vid_line_swap;
+wire [11:0] vid_line_bytes;                // the line's visible bytes (VRAM_SDRAM scanout)
 wire        vram_wq_room;
 wire [11:0] vram_perf_ev;                  // rtl/perf_counters.sv pages 5-6
 wire  [5:0] perf_rd_idx;                   // DDR3 perf snapshot (perf_ddr_*)
@@ -640,6 +641,7 @@ always @(posedge clk_sys) if (reset) ram_cfg <= ram_cfg_osd;
 
 wire        sdr_line_valid;
 wire        sdr_wq_room;
+
 wire        mem_wp_valid;
 wire [31:2] mem_wp_addr;
 wire  [3:0] mem_wp_be;
@@ -744,6 +746,7 @@ lc475 #(.AP040_HAS_FPU(0), .CLK_HZ(SYS_CLK_HZ), .RAM_ADDR_BITS(RAM_ADDR_BITS), .
 	.vid_line_req(vid_line_req),
 	.vid_line_addr(vid_line_addr),
 	.vid_line_swap(vid_line_swap),
+	.vid_line_bytes(vid_line_bytes),
 	.VGA_R(mac_vga_r),
 	.VGA_G(mac_vga_g),
 	.VGA_B(mac_vga_b),
@@ -1044,6 +1047,33 @@ wire [26:2] sdr_beat_addr;
 wire [3:0]  sdr_beat_be;
 wire [31:0] sdr_beat_wdata, sdr_beat_rdata;
 
+// VRAM_SDRAM: the machine's 1 MB of VRAM is SDRAM bytes 63-64 MB (free in
+// every RAM size: 4-36 MB from 0, 68/100 MB also put a rank at 64-128 MB;
+// 128 MB module), reached through RAM's own path: beats on the bridge's
+// beat port, direct writes on its push port, fast read hits from its
+// retained line (vram_fast_hit below).  Elsewhere the beat port is RAM's.
+localparam [6:0] VRAM_SDR_TAG = 7'h3F;
+`ifdef VRAM_SDRAM
+wire        sdr_cpu_req  = mem_req && (mem_is_ram || mem_is_vram);
+wire [26:2] sdr_cpu_addr = mem_is_vram ? {VRAM_SDR_TAG, mem_addr[19:2]} : mem_addr[26:2];
+wire        sdr_wp_valid = mem_wp_valid || mem_vram_wp;
+wire [26:2] sdr_wp_addr  = mem_vram_wp ? {VRAM_SDR_TAG, mem_addr[19:2]} : mem_wp_addr[26:2];
+wire  [3:0] sdr_wp_be    = mem_vram_wp ? mem_be    : mem_wp_be;
+wire [31:0] sdr_wp_data  = mem_vram_wp ? mem_wdata : mem_wp_data;
+`else
+wire        sdr_cpu_req  = mem_req && mem_is_ram;
+wire [26:2] sdr_cpu_addr = mem_addr[26:2];
+wire        sdr_wp_valid = mem_wp_valid;
+wire [26:2] sdr_wp_addr  = mem_wp_addr[26:2];
+wire  [3:0] sdr_wp_be    = mem_wp_be;
+wire [31:0] sdr_wp_data  = mem_wp_data;
+`endif
+// the scanout port of the bridge (clk_ram, rtl/vram_scan.sv)
+wire        sc_req, sc_urgent, sc_take, sc_wvalid, sc_done;
+wire [26:4] sc_addr;
+wire  [1:0] sc_widx;
+wire [31:0] sc_wdata;
+
 `ifdef SWIM2
 // Floppy lock acts like the disk's write-protect tab: the loader samples it
 // together with the image's read-only flag when a disk is inserted, so
@@ -1062,7 +1092,7 @@ swim2_platform #(.CLK_HZ(SYS_CLK_HZ)) floppy (
 	.sd_lba(sd_lba[VD_FLOPPY]), .sd_rd(sd_rd[VD_FLOPPY]), .sd_wr(sd_wr[VD_FLOPPY]),
 	.sd_ack(sd_ack[VD_FLOPPY]), .sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout),
 	.sd_buff_wr(sd_buff_wr), .sd_buff_din(sd_buff_din[VD_FLOPPY]), .fault(floppy_fault),
-	.cpu_req(mem_req && mem_is_ram), .cpu_we(mem_write), .cpu_addr(mem_addr[26:2]),
+	.cpu_req(sdr_cpu_req), .cpu_we(mem_write), .cpu_addr(sdr_cpu_addr),
 	.cpu_be(mem_be), .cpu_wdata(mem_wdata), .cpu_ack(sdr_ack), .cpu_rdata(sdr_rdata),
 	.beat_req(sdr_beat_req), .beat_we(sdr_beat_we), .beat_addr(sdr_beat_addr),
 	.beat_be(sdr_beat_be), .beat_wdata(sdr_beat_wdata), .beat_ack(sdr_beat_ack),
@@ -1072,9 +1102,9 @@ swim2_platform #(.CLK_HZ(SYS_CLK_HZ)) floppy (
 `endif
 );
 `else
-assign sdr_beat_req = mem_req && mem_is_ram;
+assign sdr_beat_req = sdr_cpu_req;
 assign sdr_beat_we = mem_write;
-assign sdr_beat_addr = mem_addr[26:2];
+assign sdr_beat_addr = sdr_cpu_addr;
 assign sdr_beat_be = mem_be;
 assign sdr_beat_wdata = mem_wdata;
 assign sdr_ack = sdr_beat_ack;
@@ -1113,11 +1143,19 @@ sdram_beat32 #(.RAM_CLK_HZ(RAM_CLK_HZ)) sdr
 	.line_data_o(sdr_line_data),
 	.line_pending_o(sdr_line_pending),
 	.line_pending_tag_o(sdr_line_pending_tag),
-	.wp_valid  (mem_wp_valid),
-	.wp_addr   (mem_wp_addr[26:2]),
-	.wp_be     (mem_wp_be),
-	.wp_data   (mem_wp_data),
+	.wp_valid  (sdr_wp_valid),
+	.wp_addr   (sdr_wp_addr),
+	.wp_be     (sdr_wp_be),
+	.wp_data   (sdr_wp_data),
 	.wq_room   (sdr_wq_room),
+	.sc_req    (sc_req),
+	.sc_addr   (sc_addr),
+	.sc_urgent (sc_urgent),
+	.sc_take   (sc_take),
+	.sc_wvalid (sc_wvalid),
+	.sc_widx   (sc_widx),
+	.sc_wdata  (sc_wdata),
+	.sc_done   (sc_done),
 
 	.SDRAM_DQ  (SDRAM_DQ),
 	.SDRAM_A   (SDRAM_A),
@@ -1252,6 +1290,58 @@ assign vram_ddr_addr     = 29'd0;
 assign vram_ddr_burstcnt = 8'd0;
 assign vram_ddr_din      = 64'd0;
 assign vram_ddr_be       = 8'd0;
+assign sc_req            = 1'b0;
+assign sc_urgent         = 1'b0;
+assign sc_addr           = 23'd0;
+`elsif VRAM_SDRAM
+//////////////////////////////////////////////////////////////////
+// VRAM — 1 MB in SDRAM (VRAM_SDR_TAG above).  CPU beats, direct writes
+// and fast read hits are RAM's path through sdram_beat32; the DAFB's lines
+// come through rtl/vram_scan.sv on the bridge's scanout port.  The DDR3
+// keeps the ROM, the perf snapshot and the Ethernet window.
+//////////////////////////////////////////////////////////////////
+assign vram_ack     = 1'b0;                // the bridge's sdr_ack answers VRAM beats
+assign vram_qa      = 32'd0;
+assign vram_wq_room = sdr_wq_room;
+assign vram_perf_ev = 12'd0;
+// a fast hit: the bridge's retained line holds the longword, and no write
+// to that longword lands at this edge (lc475 waits a clock for it, as it
+// did for vram_ddr3's line cache)
+wire vram_wr_now = mem_vram_wp || (mem_req && mem_is_vram && mem_write);
+assign vram_fast_hit  = sdr_line_valid &&
+                        (sdr_line_tag == {VRAM_SDR_TAG, vram_fast_addr[19:4]}) &&
+                        !(vram_wr_now && (mem_addr[19:2] == vram_fast_addr[19:2]));
+assign vram_fast_data = (vram_fast_addr[3:2] == 2'd0) ? sdr_line_data[127:96] :
+                        (vram_fast_addr[3:2] == 2'd1) ? sdr_line_data[95:64]  :
+                        (vram_fast_addr[3:2] == 2'd2) ? sdr_line_data[63:32]  :
+                                                        sdr_line_data[31:0];
+assign vram_ddr_req      = 1'b0;
+assign vram_ddr_we       = 1'b0;
+assign vram_ddr_addr     = 29'd0;
+assign vram_ddr_burstcnt = 8'd0;
+assign vram_ddr_din      = 64'd0;
+assign vram_ddr_be       = 8'd0;
+
+vram_scan #(.VRAM_TAG(VRAM_SDR_TAG)) vram_scan_inst (
+	.clk_ram(clk_ram),
+	.reset_ram(~pll_locked),
+	.clk_vid(clk_vid),
+	.reset_vid(!nreset_vid),
+	.vid_col_word(vid_col_word),
+	.vid_line_req(vid_line_req),
+	.vid_line_addr(vid_line_addr),
+	.vid_line_bytes(vid_line_bytes),
+	.vid_line_swap(vid_line_swap),
+	.vid_rdata(vid_rdata),
+	.sc_req(sc_req),
+	.sc_addr(sc_addr),
+	.sc_urgent(sc_urgent),
+	.sc_take(sc_take),
+	.sc_wvalid(sc_wvalid),
+	.sc_widx(sc_widx),
+	.sc_wdata(sc_wdata),
+	.sc_done(sc_done)
+);
 `else
 //////////////////////////////////////////////////////////////////
 // VRAM — 1 MB in DDR3 with an M10K ping-pong scanline cache
@@ -1307,6 +1397,9 @@ vram_ddr3 #(
 	.vram_ddr_dout(DDRAM_DOUT),
 	.vram_ddr_rvalid(vram_ddr_rvalid)
 );
+assign sc_req    = 1'b0;
+assign sc_urgent = 1'b0;
+assign sc_addr   = 23'd0;
 `endif
 
 //////////////////////////////////////////////////////////////////
@@ -1380,6 +1473,8 @@ assign     eth_mem_rvalid = ddr_wait_eth && DDRAM_DOUT_READY;
 //                the trailer so perflog.py's 23-word snapshot is unchanged
 //   words 27-30  counters 50-57, the CPU's own stalls (perf_counters.sv),
 //                after the trap capture, read by perflog.py as c42-c49
+//   words 31-33  counters 58-63, VRAM read waits in vram_ddr3, read by
+//                perflog.py as c50-c55 (0 in VRAM_SDRAM builds)
 // A reader that finds the two seq fields equal has a whole snapshot.  The
 // counters are read one per clock while the copy runs, so a snapshot spans a
 // few microseconds; nothing is cleared or frozen.  Writes go after every
@@ -1627,7 +1722,7 @@ always @(posedge clk_sys) begin
 			ddr_wait_eth   <= !eth_mem_we;
 			eth_mem_accept <= 1;
 		end
-		// the perf snapshot, behind everything: 23 single beats per 10.5 ms
+		// the perf snapshot, behind everything: 34 single beats per 10.5 ms
 		else if (perf_ddr_req && !perf_ddr_accept) begin
 			ddram_addr      <= DDR_PERF_BASE | {23'd0, perf_ddr_word};
 			ddram_din       <= perf_ddr_data;
