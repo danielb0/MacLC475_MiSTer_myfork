@@ -278,7 +278,7 @@ set_instance_assignment -name ALLOW_SYNCH_CTRL_USAGE OFF -to *|SDRAM_*
 
 set_global_assignment -name VERILOG_MACRO "CPU_AP68040=1"
 set_global_assignment -name VERILOG_MACRO "SWIM2=1"
-# VRAM in SDRAM (rtl/vram_scan.sv) instead of DDR3 (rtl/vram_ddr3.sv): needs a 128 MB module
+# VRAM in SDRAM (rtl/vram_scan.sv) instead of DDR3 (rtl/vram_ddr3.sv): needs a 64 MB or larger module
 set_global_assignment -name VERILOG_MACRO "VRAM_SDRAM=1"
 set_global_assignment -name QIP_FILE rtl/swim2.qip
 set_global_assignment -name SYNTH_RESOURCE_AWARE_INFERENCE_FOR_BLOCK_RAM OFF
