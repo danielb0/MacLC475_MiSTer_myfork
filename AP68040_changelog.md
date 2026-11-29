@@ -1034,3 +1034,86 @@ LC 475's RAM timing; the estimate noted above is 10 (4-2-2-2).
 - **Verified:** tests/timing sets 1-5; run_cpu040 smoke, lc040, machine,
   mmu, profile; memsweep seeds 1-60 (360 runs) pass. (A guess cannot
   change a result: EX checks every one.) Not yet on the board.
+
+## 35. The dirty victim's push two clocks sooner; read-modify-write misses as a load's
+
+- **Documented:** MC68040UM 10.1: a data-cache miss adds the first bus
+  cycle; 4.6.2: a dirty victim goes to the push buffer and is written
+  after the line read; 4.6.1: the requested long word is available as it
+  arrives. An unlocked read-modify-write's read (ADDQ #,(An) and the
+  like) is a load's; its write is a hit in the line just installed.
+- **Before:** the push left E_IDLE through E_PUSHV_B (its request set up)
+  and E_BUS (the request raised): two clocks before the BIU saw it, which
+  a fill (E_S_ACT, entry 25) no longer spends. An unlocked
+  read-modify-write miss went through E_S_START, and after its fill
+  E_FILL_INS, E_S_ACT, E_S_NEXT and E_S_DONE: about 5 clocks a load or a
+  store miss no longer spends (entries 25, 32).
+- **Change** (`ap68040_dmu.sv`): FAST_PUSH: E_IDLE sets up the buffered
+  victim's push and raises the request itself, as E_S_ACT does for a
+  fill (the snooper finds the line in the push buffer that clock, in the
+  queued push from the next, as before). FAST_RMW: an unlocked
+  read-modify-write takes E_S_START's fast copy (ss_fast) and the load's
+  last-beat answer (the line installed, the operand from the line, the
+  lookup a hit in the way installed for the write in WB).
+- **Bench** (set 4, 64-line walk; clocks an iteration, hit figure 6):
+
+  | Case | Ideal before | Ideal after | Board-like before | Board-like after |
+  |---|---|---|---|---|
+  | load miss, dirty victim | 19.02 | 17.02 | 31.19 | 28.16 |
+  | store miss, dirty victim | 19.12 | 17.12 | 31.03 | 28.11 |
+  | ADDQ.L #1,(A1) miss, clean victim | 17.14 | 12.38 | 27.14 | 22.56 |
+  | ADDQ.L #1,(A1) miss, dirty victim | 24.12 | 17.12 | 33.14 | 28.11 |
+
+  Clean load and store misses unchanged (8.25, 12.38).
+- **Left:** the push still waits one clock in E_IDLE after the fill
+  (lb_post's answer needs that clock). The push's beats take two clocks
+  each, with a dead clock after the first: that is the machine side (the
+  store buffer and its acknowledge contract), whose real timing (MEMCjr)
+  no document gives.
+- **Off:** FAST_PUSH = 0 / FAST_RMW = 0 restore the previous paths.
+- **Verified:** tests/timing sets 1-5, ideal and board-like (no timeouts,
+  nothing newly under the manual); run_cpu040 smoke, lc040, machine, mmu,
+  profile; memsweep seeds 1-60 pass. Planted faults: the RMW's write sent
+  to the wrong way (memsweep 40 of 48 fail); the push to the wrong address
+  (memsweep 28 of 48, set 5 timeout); the push buffer not emptied (set 1
+  and set 5 timeouts, memsweep 28 of 48). The machine test caught none of the three. Not yet
+  on the board.
+
+## Considered, not done: the decoded shadow path (both Bcc paths decoded)
+
+- **Documented:** MC68040UM 1.x, 10.5: the 68040 fetches and decodes both
+  paths of a conditional branch; Bcc costs 2 clocks taken, 3 not, with no
+  guessing. This core guesses (static rule, the history table of entry
+  34) and fetches the other path (entry 23, the shadow), but a wrong guess
+  still refills the decoder: about 4.2 clocks a redirect on the board.
+- **Measured** (board capture of build 24, per Norton test, 2026-11-29):
+
+  | Test | Wrong guesses /1000 instr | Decoder redirects /1000 | Clocks refilling |
+  |---|---|---|---|
+  | Branches | 40 | 11 | 11% |
+  | Instruction | 0 | 0 | 0.1% |
+  | Sort | 59 | 15 | 13.5% |
+  | Tree | 59 | 37 | 14% |
+  | Search | 13 | 5 | 3.6% |
+
+- **Predicted gain:** with the other path decoded a wrong guess costs
+  about 1 clock, so about three quarters of the conditional branches'
+  refill goes (the decoder's own redirects stay). Sort about +9% (0.910 ->
+  ~0.99), Tree +7% (0.894 -> ~0.95), Search +2% (0.801 -> ~0.82), Branches
+  about +3% (the arithmetic says +7%, but a book-exact core should land
+  near the Quadra 700's 1.00 on a test that runs from the cache: more
+  than that would be an over-fast path). Norton CPU overall about +0.015
+  to +0.02 (0.898 -> ~0.915). A history-based predictor was also weighed
+  and set aside: Sort's partition compares random data with the pivot and
+  no predictor learns it; it would be a better guess, not the documented
+  method.
+- **Why not:** room. The fetch shadow alone cost 971 ALMs; a second decode
+  path and its decoded state are estimated at 1,500-2,500. The build is at
+  39,348 of 41,910 ALMs (94%, 2,562 free), and the SE/30-method floppy
+  port, wanted on this machine, needs about 1,200. Moving VRAM to SDRAM
+  would free less than `vram_ddr3`'s 2,527 ALMs (its clock crossing, an
+  arbiter port and part of the scanout remain; net perhaps 1,000-1,800,
+  unmeasured) and costs graphics speed. Both together would put the chip
+  at 97-99%, where timing closure is in doubt. About 2 points of Norton
+  CPU are not worth the floppy. Decided with Daniel 2026-11-29: leave the
+  branches as they are; the room goes to the floppy.
