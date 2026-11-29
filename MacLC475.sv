@@ -1394,7 +1394,7 @@ localparam PERF_DDR = 0;
 reg [17:0] perf_ddr_tick = 18'd0;
 reg [31:0] perf_ddr_seq = 32'd0;
 reg        perf_ddr_busy = 1'b0;
-reg  [4:0] perf_ddr_word = 5'd0;           // 0-30
+reg  [5:0] perf_ddr_word = 6'd0;           // 0-33
 reg  [1:0] perf_ddr_phase = 2'd0;
 reg  [5:0] perf_ddr_idx = 6'd0;
 reg [31:0] perf_ddr_lo = 32'd0;
@@ -1407,31 +1407,31 @@ always @(posedge clk_sys) begin
 	perf_ddr_tick <= perf_ddr_tick + 1'b1;
 	if (perf_ddr_accept) begin
 		perf_ddr_req <= 1'b0;
-		if (perf_ddr_word == 5'd30) perf_ddr_busy <= 1'b0;
+		if (perf_ddr_word == 6'd33) perf_ddr_busy <= 1'b0;
 		else perf_ddr_word <= perf_ddr_word + 1'b1;
 	end
 	else if (!perf_ddr_busy) begin
 		if (PERF_DDR && perf_ddr_tick == 18'd0) begin
 			perf_ddr_busy  <= 1'b1;
 			perf_ddr_seq   <= perf_ddr_seq + 1'b1;
-			perf_ddr_word  <= 5'd0;
+			perf_ddr_word  <= 6'd0;
 			perf_ddr_phase <= 2'd0;
 		end
 	end
 	else if (!perf_ddr_req) begin
 		case (perf_ddr_phase)
 		2'd0:
-			if (perf_ddr_word == 5'd0) begin
+			if (perf_ddr_word == 6'd0) begin
 				perf_ddr_data <= {perf_ddr_seq, PERF_MAGIC};
 				perf_ddr_req  <= 1'b1;
 			end
-			else if (perf_ddr_word == 5'd22) begin
+			else if (perf_ddr_word == 6'd22) begin
 				perf_ddr_data <= {perf_ddr_seq, ~PERF_MAGIC};
 				perf_ddr_req  <= 1'b1;
 			end
 			else begin
-				perf_ddr_idx   <= (perf_ddr_word > 5'd22) ? {perf_ddr_word - 5'd2, 1'b0}
-				                                           : {perf_ddr_word - 5'd1, 1'b0};
+				perf_ddr_idx   <= (perf_ddr_word > 6'd22) ? {perf_ddr_word[4:0] - 5'd2, 1'b0}
+				                                           : {perf_ddr_word[4:0] - 5'd1, 1'b0};
 				perf_ddr_phase <= 2'd1;
 			end
 		2'd1: begin
@@ -1629,7 +1629,7 @@ always @(posedge clk_sys) begin
 		end
 		// the perf snapshot, behind everything: 23 single beats per 10.5 ms
 		else if (perf_ddr_req && !perf_ddr_accept) begin
-			ddram_addr      <= DDR_PERF_BASE | {24'd0, perf_ddr_word};
+			ddram_addr      <= DDR_PERF_BASE | {23'd0, perf_ddr_word};
 			ddram_din       <= perf_ddr_data;
 			ddram_be        <= 8'hFF;
 			ddram_burstcnt  <= 8'd1;

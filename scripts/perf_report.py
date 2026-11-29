@@ -43,6 +43,10 @@ NAMES = [
     # c42-c49: the CPU's stalls (perf_counters 50-57); 0 in older captures
     "br_cond", "br_cond_wrong", "br_other_wrong", "d_redir",
     "refill_cyc", "pace_hold", "ag_dep", "st_ld_wait",
+    # c50-c55: VRAM read waits in vram_ddr3 (perf_counters 58-63); older
+    # captures: whatever the DDR3 held there
+    "vw_idle", "vw_drain", "vw_accept", "vw_beats", "vw_conflict",
+    "vw_tail",
 ]
 IDX = {n: i for i, n in enumerate(NAMES)}
 
@@ -164,6 +168,14 @@ def report(ds, lo, hi):
         print("  RAM single read cycles / read      %.2f" % (sc / sb))
     if vr:
         print("  VRAM read cycles / beat  %.2f" % (g("vram_rd_cyc") / vr))
+    if vr and g("v_fill"):
+        f = g("v_fill")
+        print("  VRAM read waits in vram_ddr3, clocks per fill: idle %.1f "
+              "(queued write to the line %.1f), write drain %.1f, DDR3 accept "
+              "%.1f, data beats %.1f (another line's tail %.1f), scanline DMA %.1f"
+              % (g("vw_idle") / f, g("vw_conflict") / f, g("vw_drain") / f,
+                 g("vw_accept") / f, g("vw_beats") / f, g("vw_tail") / f,
+                 g("v_wait_dma") / f))
     vw = g("vram_wr_beats")
     if vw:
         print("  VRAM write cycles / beat %.2f" % (g("vram_wr_cyc") / vw))
