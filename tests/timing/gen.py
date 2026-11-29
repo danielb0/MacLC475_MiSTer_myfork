@@ -329,27 +329,36 @@ def build(mode):
             while (st["pc"] + 10) % 8 != off: emit(0x7800)
         test("loop: SUBQ.L #1,D0 / BNE.W (x100), loop at +%d in the half-line" % off, 100, 3, su,
              lambda: emit(0x7064, 0x5380, 0x6600, 0xFFFC), suite=4)
-    # data-cache misses: 256 lines at $30000 after 512 lines at $20000 were
-    # read (the victims clean) or written (the victims dirty)
+    # data-cache misses: 64 lines at $30000 after the data cache was pushed
+    # and emptied (CPUSHA DC) and 256 lines at $20000 read (the victims
+    # clean) or written (the victims dirty): the empty cache takes each set's
+    # four fill lines in its four invalid ways (MC68040UM 4.1).  One walk
+    # line a set: the replacement counter steps a fixed number of times
+    # between two lines of one set 64 lines apart (4.1: once an access, and
+    # once a replacement), so it names the same way at each -- a second
+    # line of the walk in a set would evict the walk's own first, not a fill
+    # line; and without the CPUSHA a fill of any length would replace that
+    # one way of each set, leaving the walk's lines of the case before
     def fillc(op):
-        return lambda: emit(0x41F9, 0x0002, 0x0000, 0x323C, 0x01FF, op, 0x41E8, 0x0010, 0x51C9, 0xFFF8)
+        return lambda: emit(0xF478, 0x41F9, 0x0002, 0x0000, 0x323C, 0x00FF, op, 0x41E8, 0x0010,
+                            0x51C9, 0xFFF8)
     def walk(op):
-        return lambda: emit(0x43F9, 0x0003, 0x0000, 0x323C, 0x00FF, op, 0x43E9, 0x0010, 0x51C9, 0xFFF8)
+        return lambda: emit(0x43F9, 0x0003, 0x0000, 0x323C, 0x003F, op, 0x43E9, 0x0010, 0x51C9, 0xFFF8)
     for nm, f in (("clean", 0x2010), ("dirty", 0x2080)):
-        test("miss, %s victim: MOVE.L (A1),D0 / LEA 16(A1),A1 / DBRA" % nm, 256, 6, fillc(f), walk(0x2011), suite=4)
-        test("miss, %s victim: MOVE.L D0,(A1) / LEA / DBRA" % nm, 256, 6, fillc(f), walk(0x2280), suite=4)
-        test("miss, %s victim: ADDQ.L #1,(A1) / LEA / DBRA" % nm, 256, 6, fillc(f), walk(0x5291), suite=4)
+        test("miss, %s victim: MOVE.L (A1),D0 / LEA 16(A1),A1 / DBRA" % nm, 64, 6, fillc(f), walk(0x2011), suite=4)
+        test("miss, %s victim: MOVE.L D0,(A1) / LEA / DBRA" % nm, 64, 6, fillc(f), walk(0x2280), suite=4)
+        test("miss, %s victim: ADDQ.L #1,(A1) / LEA / DBRA" % nm, 64, 6, fillc(f), walk(0x5291), suite=4)
     # a miss with work behind it (the early answer, MC68040UM 4.6.1: the
     # requested long word is available to the IU as it arrives): the load's
     # value used at once, then work that touches no memory; and the next long
     # word of the same line read right after the missed one
     def walkw(*ws):
         n = len(ws) + 3       # the words from the loop top to DBRA's extension
-        return lambda: emit(0x43F9, 0x0003, 0x0000, 0x323C, 0x00FF, *ws, 0x43E9, 0x0010,
+        return lambda: emit(0x43F9, 0x0003, 0x0000, 0x323C, 0x003F, *ws, 0x43E9, 0x0010,
                             0x51C9, (-(2 * n)) & 0xFFFF)
-    test("miss, then use + 6 x ADDQ: MOVE.L (A1),D0 / ADD.L D0,D2 / ... / LEA / DBRA", 256, -1,
+    test("miss, then use + 6 x ADDQ: MOVE.L (A1),D0 / ADD.L D0,D2 / ... / LEA / DBRA", 64, -1,
          fillc(0x2010), walkw(0x2011, 0xD480, 0x5282, 0x5282, 0x5282, 0x5282, 0x5282, 0x5282), suite=4)
-    test("miss, then the next long word: MOVE.L (A1),D0 / MOVE.L 4(A1),D2 / LEA / DBRA", 256, -1,
+    test("miss, then the next long word: MOVE.L (A1),D0 / MOVE.L 4(A1),D2 / LEA / DBRA", 64, -1,
          fillc(0x2010), walkw(0x2011, 0x2429, 0x0004), suite=4)
     def t4(name, um, *ws, units=N, setup=nop): test(name, units, um, setup, rep(units, *ws), suite=4)
     t4("ADDQ.L #1,(A0) / MOVE.L 4(A0),D0 (same line, other bytes)", 2, 0x5290, 0x2028, 4, setup=lea_a0)

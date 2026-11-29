@@ -121,7 +121,19 @@ module ap68040_dmu
 	// answered from the line read buffer once the long words it needs have
 	// arrived (4.6.1: the buffer's data is available to the IU as it
 	// arrives), not after the install.  0: off (it waits for the install).
-	parameter bit          LB_LD = 1
+	parameter bit          LB_LD = 1,
+	// A store's own line fill (FAST_STMISS, the miss allocating its line)
+	// installs the line and releases DC2 at its last beat's TA, as a load's
+	// does (no E_FILL_INS, E_S_NEXT, E_S_DONE): the store then writes the way
+	// just installed in WB, two clocks after the install.  And a copyback
+	// store's slow job skips E_S_START as a load's does (FAST_SSTART).
+	// MC68040UM 4.4.2: the new line "is then updated with the write data".
+	// 0: through E_FILL_INS as before.
+	parameter bit          FAST_STDONE = 1,
+	// An instruction with no memory access in DC1 does not wait there for
+	// the engine (a fill, a push, a store's job): it has nothing to look up.
+	// 0: it waits as a memory access does.
+	parameter bit          FREE_DC1 = 1
 )
 (
 	input  logic        clk,
@@ -837,7 +849,7 @@ wire ns_rd = (PA_NS_MASK != 32'h0) && FAST_BUS && (m2.r.mem == M_LD) && !m2.spli
 // no line going into DC2's set at this edge (which spends the lookup).
 // Cachable and unlocked only: a serialized read waits in E_S_ACT for the
 // older instructions anyway, retrying through E_IDLE (and its perf strobe).
-wire ss_fast = (m2.r.mem == M_LD) && !m2.split && !m2.sfast && (m2.r.msz != SZ_Q) && !ns_rd && m2.x.ok &&
+wire ss_fast = (m2.r.mem == M_LD || (FAST_STDONE && m2.r.mem == M_ST)) && !m2.split && !m2.sfast && (m2.r.msz != SZ_Q) && !ns_rd && m2.x.ok &&
                !m2.x.cm[1] && !m2.r.lock && (m2.r.ack == 2'd0) &&
                !(dw && dw_src != 2'd0 && dw_set == m2.r.a[CSH:4]);
 // the fast load (never split) waits only for a store whose bytes it reads:
@@ -1273,9 +1285,13 @@ assign m1_go2 = DC1_SPLIT && m1.v && (m1.mem == M_LD || m1.mem == M_ST) && m1_sp
 wire lb_adv1 = LB_LD && e_early && lb_ok && m1.v && m1.mem == M_LD && m1.msz != SZ_Q && !m1_split &&
                m1.fc == lb_fc && m1.ack == 2'd0 && !m1.lock && !m1.pastc &&
                m1.smode == lb_s && m1.a[31:4] == lb_va;
-assign dm_hold1 = m1_go2 || sn_frz || steal || steal_q || (m1.v && m1_stale && !lb_adv1) ||
+// FREE_DC1: DC1 holds only a memory access; an instruction with none (m1.v
+// clear) has no lookup to make or keep and goes on to DC2 whatever the
+// engine is doing.  0: any instruction waits for the engine.
+wire   dm_h1e   = sn_frz || steal || steal_q ||
                   (e_st != E_IDLE && e_st != E_W_START &&
                    e_st != E_W_PART && e_st != E_W_DONE && !e_busq);
+assign dm_hold1 = m1_go2 || (m1.v && m1_stale && !lb_adv1) || ((m1.v || !FREE_DC1) && dm_h1e);
 
 // the table walk's descriptor line in the cache: the hit and its way, from
 // the tags and valid bits read at the walk's set (tw_busy: the valid copy
@@ -2859,6 +2875,47 @@ always_ff @(posedge clk) begin
 					e_ldata    <= op;
 					e_x        <= xf;
 					m2.x       <= xf;
+					e_job      <= 1'b0;
+					e_dc2_done <= 1'b1;
+					steal      <= 1'b0;
+					e_st       <= E_IDLE;
+					// synthesis translate_off
+					if (!m2.r.v) begin
+						$display("FAIL: DMU: a discarded job completed without its kill mark");
+						sim_kchk <= 1'b1;
+					end
+					// synthesis translate_on
+				end
+				else if (FAST_STDONE && FAST_STMISS && bo.line && bo.rd && e_ret == E_FILL_INS && !e_kill &&
+				         !e_early && m2.r.mem == M_ST && e_sret == E_S_XL && !m2.split &&
+				         fv == 2'd0 && !bo_err && !bo_tci &&
+				         !(b_rvalid && b_rbeat == bo_pa[3:2] && b_rtci) &&
+				         !(pbe_r && pv_for == 2'd0)) begin
+					// a store's own fill: the line installed and DC2 answered at
+					// the last beat's TA, the store a hit in the way just
+					// installed (what E_FILL_INS, E_S_NEXT and E_S_DONE would
+					// do, 3 clocks sooner).  The install lands as the engine
+					// goes idle, before the store reaches WB; a dirty victim
+					// waits in the push buffer for E_IDLE, as before.
+					xres_t xf;
+					xf = e_x;
+					xf.hit = 1'b1;
+					xf.way = f_way;
+					dw      <= 1'b1;
+					dw_set  <= f_set;
+					dw_way  <= f_way;
+					dw_be   <= 16'hFFFF;
+					dw_src  <= 2'd1;
+					tw_b    <= 1'b1;
+					tset_b  <= f_set;
+					tway_b  <= f_way;
+					twd_b   <= f_tag;
+					vp_set = f_set; vp_wm[f_way] = 1'b1;
+					vp_lwe = 1'b1; vp_lv = 1'b1; vp_dwe = 1'b1; vp_dv = 1'b0;
+					rrc        <= rrc + 2'd1;
+					e_x        <= xf;
+					m2.x       <= xf;
+					e_ldata    <= e_acc;
 					e_job      <= 1'b0;
 					e_dc2_done <= 1'b1;
 					steal      <= 1'b0;

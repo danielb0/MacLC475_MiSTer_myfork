@@ -907,3 +907,48 @@ LC 475's RAM timing; the estimate noted above is 10 (4-2-2-2).
   fail; the bench and the directed tests did not see it), the answer kept
   after DC2 moved on with it (machine stops, memsweep 46 of 48 fail).
   Not yet on the board.
+
+## 32. A store miss answers DC2 at its last beat; DC1 frees what has no access
+
+- **Documented:** MC68040UM 4.4.2: a copyback write miss reads its line
+  "in the same manner as for a read miss", and the new line "is then
+  updated with the write data"; 10.1: a miss adds the first bus cycle.
+  4.1: the data cache's replacement counter steps once an access and once
+  a replacement.
+- **Before** (a trace on ideal memory): a store that missed held DC2
+  through E_S_START, the line read, and E_FILL_INS, E_S_NEXT, E_S_DONE
+  after the last beat, 12 clocks; DC2 then moved on with DC1 empty,
+  because DC1 held any instruction, `LEA` included, while the engine was
+  busy (`dm_hold1`), a bubble after every miss.
+- **Change** (`ap68040_dmu.sv`):
+  - `FAST_STDONE`: a store's own fill (FAST_STMISS) installs its line
+    and answers DC2 at the last beat's TA, the store a hit in the way
+    just installed (what E_FILL_INS, E_S_NEXT and E_S_DONE did, 3 clocks
+    sooner). The install lands as the engine goes idle, two clocks before
+    the store writes in WB; a dirty victim waits in the push buffer for
+    E_IDLE as before. And a copyback store's job skips E_S_START as a
+    load's does (FAST_SSTART's `ss_fast` now takes stores).
+  - `FREE_DC1`: DC1 holds for the engine only an instruction with a
+    memory access (`m1.v`); one with none goes on to DC2.
+- **Bench change** (tests/timing set 4): the miss cases now empty the
+  data cache (`CPUSHA DC`) before a 256-line fill and walk 64 lines, one
+  a set. Before, the counter stepped a multiple of four times between
+  two lines of one set 64 lines apart, so a fill of any length replaced
+  one way a set and the walk's later lines evicted its own earlier ones
+  (or hit lines of the case before): the "clean victim" store case was
+  mostly dirty victims, and figures swung with unrelated changes. Now
+  each walk line evicts a fill line, clean or dirty as named.
+- **After** (set 4 with the new bench, HEAD -> this change; the manual
+  6): store miss, clean victim 16.14 -> 12.38; dirty 24.14 -> 19.12;
+  load miss, clean 9.22 -> 8.25; a miss used at once with six `ADDQ`
+  17.22 -> 15.25; the line's next long word 12.22 -> 12.25; dirty-victim
+  load 19.02 and `ADDQ.L #1,(A1)` 17.14 / 24.12 unchanged (the push and
+  the read-modify-write's own path, still to do). Sets 1-3 and 5 as
+  before (set 1 excess 50.7 -> 50.4).
+- **Off:** `FAST_STDONE = 0`, `FREE_DC1 = 0`.
+- **Verified:** tests/timing sets 1-5; run_cpu040 smoke, lc040, machine,
+  mmu, profile; memsweep seeds 1-60 (360 runs) pass. Planted faults: the
+  released store a hit in the wrong way (memsweep 32 of 48 fail, a set 3
+  timeout), DC1 letting memory accesses past a busy engine too (memsweep
+  20 of 48 fail; the directed tests did not see either). Not yet on the
+  board.
