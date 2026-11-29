@@ -12,8 +12,9 @@
 //  "a separate pixel data bus handles data transfers from the VRAM to the
 //  Antelope IC", so the screen is read without the CPU's bus.  Here the line
 //  the DAFB asks for (vid_line_req, 16 pixels into the line before it is
-//  shown) is read from SDRAM 16 bytes at a time through sdram_beat32's
-//  scanout port into a ping-pong line buffer, which the DAFB reads on its
+//  shown) is read from SDRAM through sdram_beat32's scanout port, 16 bytes
+//  a request, streamed back to back within an SDRAM row, into a ping-pong
+//  line buffer, which the DAFB reads on its
 //  pixel clock exactly as it read vram_ddr3's (one clock of latency,
 //  vid_col_word the longword from the line's start, vid_line_swap at the
 //  end of each line).  A burst goes when the CPU leaves the SDRAM free, or
@@ -26,7 +27,8 @@
 //============================================================================
 
 module vram_scan #(
-	parameter [6:0] VRAM_TAG = 7'h3F      // SDRAM byte address bits 26:20 of VRAM
+	parameter [6:0] VRAM_TAG = 7'h3F,     // SDRAM byte address bits 26:20 of VRAM
+	parameter       STICKY   = 1          // a late line stays urgent until it is in
 )(
 	input             clk_ram,
 	input             reset_ram,           // clk_ram domain
@@ -114,18 +116,24 @@ reg  [11:0] elapsed  = 12'd0;          // clk_ram since this line's request
 reg  [11:0] since    = 12'd0;          // clk_ram since the last request
 reg  [11:0] period   = 12'd2383;       // the last line period (640x480: 2383)
 
-// running late: the chunks left, at 20 clk_ram each (a burst takes 15 on
-// the bench), and a margin no longer fit before the line is due (its swap
-// comes about 60 clk_ram before the next request)
+// running late: the chunks left, at 10 clk_ram each (8 streamed, a new
+// row or a refresh now and then), and a margin no longer fit before the
+// line is due (its swap comes about 60 clk_ram before the next request)
 wire  [8:0] cleft    = nchunks - landed;
-wire [12:0] need     = {cleft, 4'd0} + {2'd0, cleft, 2'd0} + 13'd160;
+wire [12:0] need     = {1'b0, cleft, 3'd0} + {3'd0, cleft, 1'b0} + 13'd200;
 wire [12:0] left     = (period > elapsed) ? {1'b0, period - elapsed} : 13'd0;
-assign sc_urgent = active && (need >= left);
-// one chunk in flight at a time; the next is asked for in the clock the last
-// lands, so a waiting CPU read does not slip in between (sc_done implies
-// issued == landed + 1)
-assign sc_req    = active && !held && (issued < nchunks) && ((issued == landed) || sc_done);
+// once late, the rest of the line streams through: a chunk at a time
+// between CPU accesses costs nearly twice the SDRAM time of a stream
+reg         late_r   = 1'b0;
+assign sc_urgent = active && (late_r || (need >= left));
+// the next chunk is always on offer: the bridge starts a read with it when
+// it is free, or streams it behind the chunk in flight (only sc_addr's
+// successor, so a new line never follows the old one's stream)
+assign sc_req    = active && !held && (issued < nchunks);
 assign sc_addr   = {VRAM_TAG, chunk0 + {7'd0, issued}};
+
+// chunks asked for and not yet in, after this edge
+wire  [8:0] inflight_next = issued + {8'd0, sc_take} - landed - {8'd0, sc_done};
 
 // where a longword of the chunk in flight goes in the line
 wire [10:0] li   = {landed, sc_widx} - {9'd0, off};
@@ -143,6 +151,7 @@ task automatic start(input [20:0] a, input [11:0] bytes);
 	landed   <= 9'd0;
 	elapsed  <= 12'd0;
 	held     <= 1'b0;
+	late_r   <= 1'b0;
 endtask
 
 always @(posedge clk_ram) begin
@@ -150,6 +159,7 @@ always @(posedge clk_ram) begin
 	if (reset_ram) begin
 		active  <= 1'b0;
 		held    <= 1'b0;
+		late_r  <= 1'b0;
 		issued  <= 9'd0;
 		landed  <= 9'd0;
 		since   <= 12'd0;
@@ -160,6 +170,7 @@ always @(posedge clk_ram) begin
 		if (elapsed != 12'hFFF) elapsed <= elapsed + 1'b1;
 
 		if (sc_take) issued <= issued + 1'b1;
+		if (STICKY && sc_urgent) late_r <= 1'b1;
 		if (sc_wvalid && !li[10] && (li[9:0] < nwords)) begin
 			lb_we <= 1'b1;
 			lb_wa <= {buf_w, li[8:0]};
@@ -173,17 +184,18 @@ always @(posedge clk_ram) begin
 		end
 
 		// a new line: at once if no read is in flight after this edge, else
-		// when it lands; the rest of a late line is dropped.  (While held no
-		// chunk is asked for, so the landing that releases it has no take.)
+		// when the last lands; the rest of a late line is dropped.  (While
+		// held no chunk is asked for, so the landings that release it have
+		// no take.)
 		if (new_line) begin
-			if (sc_take || ((issued != landed) && !sc_done)) held <= 1'b1;
+			if (inflight_next != 9'd0) held <= 1'b1;
 			else start(req_addr_vid, req_bytes_vid);
 		end
 		else if (sc_done) begin
-			if (held) start(req_addr_vid, req_bytes_vid);
+			if (held && inflight_next == 9'd0) start(req_addr_vid, req_bytes_vid);
 			else begin
 				landed <= landed + 1'b1;
-				if (landed + 1'b1 == nchunks) active <= 1'b0;
+				if (!held && landed + 1'b1 == nchunks) active <= 1'b0;
 			end
 		end
 	end

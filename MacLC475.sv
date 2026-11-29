@@ -1124,7 +1124,17 @@ wire [31:0] vram_qa;
 assign mem_ack   = mem_ack_r | sdr_ack | vram_ack;
 assign mem_rdata = sdr_ack ? sdr_rdata : mem_is_vram ? vram_qa : mem_rdata_r;
 
-sdram_beat32 #(.RAM_CLK_HZ(RAM_CLK_HZ)) sdr
+// the bridge's reports for the VRAM read cache (VRAM_SDRAM, below)
+wire        sdr_rd_launch, sdr_rd_launch_pf, sdr_line_fill, sdr_pf_fill, sdr_pf_ok;
+wire [26:4] sdr_rd_launch_tag, sdr_pf_tag;
+wire [127:0] sdr_pf_data;
+`ifdef VRAM_SDRAM
+localparam SDR_PF = 1;
+`else
+localparam SDR_PF = 0;
+`endif
+
+sdram_beat32 #(.RAM_CLK_HZ(RAM_CLK_HZ), .PF_EN(SDR_PF), .PF_TAG(VRAM_SDR_TAG)) sdr
 (
 	.init      (~pll_locked),
 	.clk_sys   (clk_sys),
@@ -1143,6 +1153,14 @@ sdram_beat32 #(.RAM_CLK_HZ(RAM_CLK_HZ)) sdr
 	.line_data_o(sdr_line_data),
 	.line_pending_o(sdr_line_pending),
 	.line_pending_tag_o(sdr_line_pending_tag),
+	.rd_launch_o(sdr_rd_launch),
+	.rd_launch_tag_o(sdr_rd_launch_tag),
+	.rd_launch_pf_o(sdr_rd_launch_pf),
+	.line_fill_o(sdr_line_fill),
+	.pf_fill_o (sdr_pf_fill),
+	.pf_ok_o   (sdr_pf_ok),
+	.pf_tag_o  (sdr_pf_tag),
+	.pf_data_o (sdr_pf_data),
 	.wp_valid  (sdr_wp_valid),
 	.wp_addr   (sdr_wp_addr),
 	.wp_be     (sdr_wp_be),
@@ -1303,18 +1321,46 @@ assign sc_addr           = 23'd0;
 assign vram_ack     = 1'b0;                // the bridge's sdr_ack answers VRAM beats
 assign vram_qa      = 32'd0;
 assign vram_wq_room = sdr_wq_room;
-assign vram_perf_ev = 12'd0;
-// a fast hit: the bridge's retained line holds the longword, and no write
-// to that longword lands at this edge (lc475 waits a clock for it, as it
-// did for vram_ddr3's line cache)
+// a fast hit: the read cache (rtl/vram_rcache.sv) or the bridge's
+// retained line holds the longword, and no write to that longword lands at
+// this edge (lc475 waits a clock for it, as it did for vram_ddr3's cache)
 wire vram_wr_now = mem_vram_wp || (mem_req && mem_is_vram && mem_write);
-assign vram_fast_hit  = sdr_line_valid &&
-                        (sdr_line_tag == {VRAM_SDR_TAG, vram_fast_addr[19:4]}) &&
+wire        vrc_hit, vrc_filled;
+wire [31:0] vrc_data;
+vram_rcache #(.VRAM_TAG(VRAM_SDR_TAG)) vram_rcache_inst (
+	.clk(clk_sys),
+	.reset(~pll_locked),
+	.launch(sdr_rd_launch),
+	.launch_tag(sdr_rd_launch_tag),
+	.launch_pf(sdr_rd_launch_pf),
+	.fill(sdr_line_fill),
+	.fill_tag(sdr_line_tag),
+	.fill_data(sdr_line_data),
+	.pf(sdr_pf_fill),
+	.pf_ok(sdr_pf_ok),
+	.pf_tag(sdr_pf_tag),
+	.pf_data(sdr_pf_data),
+	.wr(vram_wr_now),
+	.wr_addr(mem_addr[19:2]),
+	.wr_be(mem_be),
+	.wr_data(mem_wdata),
+	.rd_addr(vram_fast_addr[19:2]),
+	.hit(vrc_hit),
+	.rd_data(vrc_data),
+	.filled(vrc_filled)
+);
+wire   vbl_hit = sdr_line_valid && (sdr_line_tag == {VRAM_SDR_TAG, vram_fast_addr[19:4]});
+assign vram_fast_hit  = (vrc_hit || vbl_hit) &&
                         !(vram_wr_now && (mem_addr[19:2] == vram_fast_addr[19:2]));
-assign vram_fast_data = (vram_fast_addr[3:2] == 2'd0) ? sdr_line_data[127:96] :
+assign vram_fast_data = vrc_hit ? vrc_data :
+                        (vram_fast_addr[3:2] == 2'd0) ? sdr_line_data[127:96] :
                         (vram_fast_addr[3:2] == 2'd1) ? sdr_line_data[95:64]  :
                         (vram_fast_addr[3:2] == 2'd2) ? sdr_line_data[63:32]  :
                                                         sdr_line_data[31:0];
+// perf (pages 5-6): 0 reads answered from the cache or line, 1 VRAM read
+// beats launched (misses), 9 streamed lines that came in
+assign vram_perf_ev = {2'd0, sdr_pf_fill && sdr_pf_ok && (sdr_pf_tag[26:20] == VRAM_SDR_TAG), 7'd0,
+                       sdr_rd_launch && (sdr_rd_launch_tag[26:20] == VRAM_SDR_TAG), vram_fast_take};
 assign vram_ddr_req      = 1'b0;
 assign vram_ddr_we       = 1'b0;
 assign vram_ddr_addr     = 29'd0;
