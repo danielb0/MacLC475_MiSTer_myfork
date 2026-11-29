@@ -72,7 +72,7 @@ module ap68040_decode
 
 	// Bcc history training (from EX)
 	input  logic        bht_we,
-	input  logic  [7:0] bht_wa,
+	input  logic  [9:0] bht_wa,
 	input  logic        bht_dis,        // ... the branch went against the static rule
 	// loop exit training (from EX): a backward Bcc/DBcc, taken or not
 	input  logic        lp_we,
@@ -384,8 +384,8 @@ lc040_dec_t lc_dec;
 assign lc_dec = lc040_decode(opw, win[1]);
 
 // Branch prediction at D1 (the back end verifies every prediction in EX):
-//  * Bcc: the static rule (backward taken), overruled by a 256-entry
-//    history table of 2-bit counters indexed by PC[8:1].  A counter counts
+//  * Bcc: the static rule (backward taken), overruled by a 1024-entry
+//    history table of 2-bit counters indexed by PC[10:1].  A counter counts
 //    how often the branch disagreed with the static rule, so the power-up
 //    zeros mean "static"; at 2 or more the prediction is inverted.
 //  * JSR/JMP to an absolute or PC-relative address: the target.
@@ -393,8 +393,8 @@ assign lc_dec = lc040_decode(opw, win[1]);
 //    RTS records (not repaired after a redirect: a wrong entry only costs
 //    the redirect EX would have made anyway).
 logic  [1:0] bht_q;
-ap68040_lutram #(.AW(8), .DW(2)) bht (
-	.clk(clk), .we(bw_we), .waddr(bw_wa), .wdata(bw_wd), .raddr(qpc[8:1]), .q(bht_q)
+ap68040_lutram #(.AW(10), .DW(2)) bht (
+	.clk(clk), .we(bw_we), .waddr(bw_wa), .wdata(bw_wd), .raddr(qpc[10:1]), .q(bht_q)
 );
 // training counts from the table's current value (a copy read at the
 // training address), not from the value D1 read when it decoded the
@@ -406,14 +406,14 @@ ap68040_lutram #(.AW(8), .DW(2)) bht (
 // not in what it returns: that write's value is taken instead.
 logic  [1:0] bht_t, bht_c, bht_nd;
 logic        bw_we;
-logic  [7:0] bw_wa;
+logic  [9:0] bw_wa;
 logic  [1:0] bw_wd;
 logic        tr_v, tr_dis;           // the training request, a clock on
-logic  [7:0] tr_a;
+logic  [9:0] tr_a;
 logic        wq_v;                   // the write of the clock before
-logic  [7:0] wq_a;
+logic  [9:0] wq_a;
 logic  [1:0] wq_d;
-ap68040_sdpr #(.AW(8), .DW(2)) bht_tr (
+ap68040_sdpr #(.AW(10), .DW(2)) bht_tr (
 	.clk(clk), .we(bw_we), .waddr(bw_wa), .wdata(bw_wd), .raddr(bht_wa), .q(bht_t)
 );
 assign bht_c  = (wq_v && wq_a == tr_a) ? wq_d : bht_t;

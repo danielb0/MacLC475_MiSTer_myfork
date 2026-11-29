@@ -95,7 +95,7 @@ module ap68040_backend
 	output logic  [3:0] pst_st,         // the present status otherwise
 	output logic        irq_pending,    // IPEND: a request beats the mask
 	output logic        bht_we,         // Bcc history training (decode's table)
-	output logic  [7:0] bht_wa,
+	output logic  [9:0] bht_wa,
 	output logic        bht_dis,        // ... the branch went against the static rule
 	output logic        lp_we,          // loop exit training (decode's table)
 	output logic [11:0] lp_wa,
@@ -661,7 +661,7 @@ wire        bht_agree = (ex_taken == ex_u.bst);
 logic       bht_we_q;
 always_ff @(posedge clk) begin
 	bht_we_q <= nreset && adv_ex && ex_u.op == OP_BCC && ex_u.br == BR_COND;
-	bht_wa   <= ex_u.pc[8:1];
+	bht_wa   <= ex_u.pc[10:1];
 	bht_dis  <= !bht_agree;
 end
 assign bht_we = bht_we_q && !flush;

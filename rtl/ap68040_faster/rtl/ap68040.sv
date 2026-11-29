@@ -302,7 +302,7 @@ logic  [1:0] dm_mem, dm_msz;
 logic  [2:0] dm_fc;
 logic        dm_lock, dm_locke, dm_super, dm_noalloc, dm_pastc, dm_older, dm_s1;
 logic        bht_we, tw_busy;
-logic  [7:0] bht_wa;
+logic  [9:0] bht_wa;
 logic        bht_dis;
 logic        lp_we, lp_tk, lp_mp;
 logic [11:0] lp_wa;

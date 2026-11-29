@@ -1003,3 +1003,34 @@ LC 475's RAM timing; the estimate noted above is 10 (4-2-2-2).
   allocated the line itself), and a load with a lookup spent otherwise (an
   ATC miss) is not lined up with that clock by any test. Not yet on the
   board.
+
+## 34. The branch history table: 256 entries to 1024
+
+- **Documented:** MC68040UM 10.5: Bcc 2 clocks taken, 3 not, whatever
+  happened before (1.x: both paths fetched and decoded). This core
+  guesses, and a wrong guess costs the front end's depth (entry 30), so a
+  guess the table could have made right is a cost the manual does not
+  have.
+- **Before:** D1's Bcc table (the static rule, backward taken, inverted
+  after two disagreements; entry notes in `ap68040_decode.sv`) had 256
+  counters indexed by PC[8:1]. Code 512 bytes apart shares a counter, and
+  branches that agree with the static rule count it back down: a run of
+  64 different taken `BNE.S`, executed again a pass later, was guessed
+  wrong about half the time (3.86 clocks, the manual 2), and the not-taken
+  runs paid for counters other code had raised.
+- **Change** (`ap68040_decode.sv`, `ap68040_backend.sv`, `ap68040.sv`):
+  1024 counters indexed by PC[10:1] (the training address from EX widened
+  to match): both copies, the LUT RAM D1 reads and the block RAM training
+  reads.
+- **After** (clocks; the manual's figure last): `BNE.S` taken 3.86 -> on
+  its figure (2); `BNE.S` not taken in a row 3.78 -> (3); `BNE.W` not
+  taken in a row 4.70 -> (3); `BNE.W` not taken / `MOVEQ` 4.39 -> (4);
+  ROL/BCC loop, carry every other time 12.54 -> 10.53 (9); two-turn
+  `SUBQ`/`BGE.S` loop 12.95 -> 12.25 (8). Excess over the manual: set 1
+  50.4 -> 50.1, set 3 42.9 -> 35.9; none newly under its figure.
+- **Left:** a branch the table cannot learn (data-dependent, or a pattern
+  a 2-bit counter does not hold) still costs the front end's depth when
+  guessed wrong.
+- **Verified:** tests/timing sets 1-5; run_cpu040 smoke, lc040, machine,
+  mmu, profile; memsweep seeds 1-60 (360 runs) pass. (A guess cannot
+  change a result: EX checks every one.) Not yet on the board.
