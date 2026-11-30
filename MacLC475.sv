@@ -78,23 +78,10 @@ localparam CONF_STR = {
 	"-;",
 `ifndef ETHERNET_OFF
 	"P1,Machine;",
-`endif
-	"P2,Video;",
-`ifndef MT32PI_OFF
-	"P4,Audio;",
-`endif
-	"P5,Advanced;",
-`ifdef MACLC475_DEBUG
-	"P9,Debug;",
-`endif
-	"-;",
-	"h1-,Changes pending;",
-	"R[0],Apply and reset;",
-
-`ifndef ETHERNET_OFF
 	"P1O[6],Ethernet,Off,On;",
 `endif
 
+	"P2,Video;",
 `ifndef VIDEO_512_OFF
 	"P2O[5],Monitor,13-inch 640x480,12-inch 512x384;",
 `endif
@@ -102,6 +89,7 @@ localparam CONF_STR = {
 	"P2O[13:12],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
 
 `ifndef MT32PI_OFF
+	"P4,Audio;",
 	"P4O[35],Use MT32-pi,Yes,No;",
 	"P4O[36],Synth,Munt,FluidSynth;",
 	"P4O[38:37],Munt ROM,MT-32 v1,MT-32 v2,CM-32L;",
@@ -109,6 +97,7 @@ localparam CONF_STR = {
 	"P4O[43:42],Show Info,No,Yes,LCD-On,LCD-Auto;",
 `endif
 
+	"P5,Advanced;",
 	"P5SC2,NVR,PRAM image;",
 	"P5-;",
 	"P5O[17],Swap Alt/Win keys,No,Yes;",
@@ -116,6 +105,7 @@ localparam CONF_STR = {
 	"D0P5T[16],Retry floppy I/O;",
 `endif
 `ifdef MACLC475_DEBUG
+	"P9,Debug;",
 `ifdef MACLC475_OVERLAY
 	"P9O[14],Video diagnostics,Off,On;",
 	"P9O[15],ADB diagnostics,Off,On;",
@@ -125,6 +115,10 @@ localparam CONF_STR = {
 	"P9O[47],Perf counting,Run,Freeze;",
 	"P9T[48],Clear perf counters;",
 `endif
+
+	"-;",
+	"h1-,Changes pending;",
+	"R[0],Apply and reset;",
 
 `ifndef MT32PI_OFF
 	// "Show Info = Yes" popup strings, indexed 1-based by mt32_info_disp
