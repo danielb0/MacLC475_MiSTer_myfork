@@ -102,6 +102,7 @@ module lc475
 	output            vid_line_req,
 	output     [20:0] vid_line_addr,
 	output            vid_line_swap,
+	output     [11:0] vid_line_bytes,
 	output      [7:0] VGA_R,
 	output      [7:0] VGA_G,
 	output      [7:0] VGA_B,
@@ -642,6 +643,7 @@ dafb dafb (
 	.vid_line_req(vid_line_req),
 	.vid_line_addr(vid_line_addr),
 	.vid_line_swap(vid_line_swap),
+	.vid_line_bytes(vid_line_bytes),
 
 	.vga_r(VGA_R),
 	.vga_g(VGA_G),

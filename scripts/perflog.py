@@ -29,9 +29,10 @@ PHYS = 0x27F00000
 MAGIC = 0x50455246
 WORDS = 23                    # 64-bit words: header, 21 counter pairs, trailer
 N = 42
-# words 23-26 are the trap capture; 27-30 the CPU's stall counters (c42-c49),
-# read after the trailer (older cores leave them unwritten: whatever is there)
-XW, XN = 27, 8
+# words 23-26 are the trap capture; 27-30 the CPU's stall counters (c42-c49)
+# and 31-33 the VRAM read waits (c50-c55), read after the trailer (older
+# cores leave them unwritten: whatever is there)
+XW, XN = 27, 14
 # Words 23-26 in a core built with the code sampler (ap68040 PROF): four
 # samples {PC, operation word, next word}.  Every new snapshot's are printed
 # as a line "P,t,seq,s0,s1,s2,s3" (16 hex digits each) between the counter

@@ -149,6 +149,22 @@ generate for (g = 0; g < 8; g = g + 1) begin : g_cx
 		else if (!freeze && core[16 + g]) cx[g] <= cx[g] + 32'd1;
 end endgenerate
 
+// counters 58-63 (DDR3 snapshot only): the cycles a VRAM read waits in
+// vram_ddr3 (cpu_rd_pend), by what holds it -- 58 idle (a queued write to
+// the line, a write's clock, turnaround), 59 the write FIFO draining, 60
+// the DDR3 accepting the fill, 61 the fill's data beats, 62 of 58: a write
+// to the line queued, 63 of 61: another line's fill tail (the scanline DMA
+// wait is counter 34)
+wire [5:0] vw = {vram_ev[11], vram_ev[7], vram_ev[6], vram_ev[5], vram_ev[3], vram_ev[2]};
+reg  [31:0] cv [0:5];
+generate for (g = 0; g < 6; g = g + 1) begin : g_cv
+	initial cv[g] = 32'd0;
+	always @(posedge clk)
+		if (clear) cv[g] <= 32'd0;
+		else if (!freeze && vw[g]) cv[g] <= cv[g] + 32'd1;
+end endgenerate
+wire [5:0] cv_k = rd_idx - 6'd58;
+
 always @(posedge clk)
 	if (clear) ovf <= 1'b0;
 	else if (|wrap) ovf <= 1'b1;
@@ -165,6 +181,6 @@ assign row4 = {cnt[base + 6'd4], cnt[base + 6'd5]};
 wire [5:0] trap_k = rd_idx - 6'd42;
 assign rd_data = (rd_idx < N)      ? cnt[rd_idx] :
                  (rd_idx < 6'd50)  ? trap[trap_k[2:0] * 32 +: 32] :
-                 (rd_idx < 6'd58)  ? cx[rd_idx[2:0] - 3'd2] : 32'd0;
+                 (rd_idx < 6'd58)  ? cx[rd_idx[2:0] - 3'd2] : cv[cv_k[2:0]];
 
 endmodule

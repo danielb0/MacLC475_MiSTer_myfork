@@ -136,7 +136,17 @@ module ap68040_dmu
 	parameter bit          FREE_DC1 = 1,
 	// LB_LD answers a load from the beat arriving this clock as well as the
 	// beats already collected (see lb_beat).  0: collected beats only.
-	parameter bit          LB_BEAT = 1
+	parameter bit          LB_BEAT = 1,
+	// The dirty victim waiting in the push buffer goes to the bus from
+	// E_IDLE (the request set up and raised there, as E_S_ACT does for a
+	// fill) rather than through E_PUSHV_B and E_BUS: two clocks earlier.
+	// MC68040UM 4.6.2: the push follows the line read.  0: as before.
+	parameter bit          FAST_PUSH = 1,
+	// An unlocked read-modify-write's miss (ADDQ #,(An) and the like) skips
+	// E_S_START and is answered at its fill's last beat, as a load's is: its
+	// read is a load's (MC68040UM 4.6.1) and its write in WB a hit in the way
+	// just installed.  0: E_S_START, then E_FILL_INS, E_S_ACT, E_S_NEXT, E_S_DONE.
+	parameter bit          FAST_RMW = 1
 )
 (
 	input  logic        clk,
@@ -852,7 +862,7 @@ wire ns_rd = (PA_NS_MASK != 32'h0) && FAST_BUS && (m2.r.mem == M_LD) && !m2.spli
 // no line going into DC2's set at this edge (which spends the lookup).
 // Cachable and unlocked only: a serialized read waits in E_S_ACT for the
 // older instructions anyway, retrying through E_IDLE (and its perf strobe).
-wire ss_fast = (m2.r.mem == M_LD || (FAST_STDONE && m2.r.mem == M_ST)) && !m2.split && !m2.sfast && (m2.r.msz != SZ_Q) && !ns_rd && m2.x.ok &&
+wire ss_fast = (m2.r.mem == M_LD || (FAST_STDONE && m2.r.mem == M_ST) || (FAST_RMW && m2.r.mem == M_RMW)) && !m2.split && !m2.sfast && (m2.r.msz != SZ_Q) && !ns_rd && m2.x.ok &&
                !m2.x.cm[1] && !m2.r.lock && (m2.r.ack == 2'd0) &&
                !(dw && dw_src != 2'd0 && dw_set == m2.r.a[CSH:4]);
 // the fast load (never split) waits only for a store whose bytes it reads:
@@ -1685,7 +1695,28 @@ always_ff @(posedge clk) begin
 				// the victim of the fill just used: pushed before any other
 				// job (a later access to its address must find it in memory)
 				e_sret <= E_IDLE;
-				e_st   <= E_PUSHV_B;
+				if (FAST_PUSH && !bo_cancel && !e_exw) begin
+					// E_PUSHV_B's and E_BUS's work here (the snooper finds
+					// the line in the push buffer this clock, in the queued
+					// push from the next, as through those states)
+					bo.line  <= 1'b1; bo.rd <= 1'b0; bo.tt <= TT_NORMAL; bo.tm <= TM_PUSH;
+					bo.upa   <= 2'd0; bo.ci <= 1'b0; bo.lock <= pv_lock; bo.locke <= 1'b0;
+					bo.ack   <= 2'd0; bo.tln <= pv_tln;
+					bo_pa    <= {pv_lpa, 4'd0};
+					bo_left  <= 3'd4;
+					bo_line  <= pv_line;
+					pv_v     <= 1'b0;
+					bo_err   <= 1'b0;
+					bo_got   <= 4'd0;
+					bo_tci   <= 1'b0;
+					bo_avec  <= 1'b0;
+					bo_rd    <= '0;
+					bo_ingnt <= 1'b0;
+					e_ret    <= E_IDLE;
+					e_breq   <= 1'b1;
+					e_st     <= E_BUS_W;
+				end
+				else e_st <= E_PUSHV_B;
 			end
 			else if (mt_v && !mt_done)
 				e_st <= E_M_START;
@@ -2873,7 +2904,8 @@ always_ff @(posedge clk) begin
 					e_st    <= E_IDLE;
 				end
 				else if (bo.line && bo.rd && e_ret == E_FILL_INS && !e_kill && !e_early &&
-				         m2.r.mem == M_LD && e_sret == E_S_XL && !m2.split &&
+				         (m2.r.mem == M_LD || (FAST_RMW && m2.r.mem == M_RMW && !m2.r.lock)) &&
+				         e_sret == E_S_XL && !m2.split &&
 				         fv == 2'd0 && !bo_err && !bo_tci &&
 				         !(b_rvalid && b_rbeat == bo_pa[3:2] && b_rtci) &&
 				         !(pbe_r && pv_for == 2'd0)) begin

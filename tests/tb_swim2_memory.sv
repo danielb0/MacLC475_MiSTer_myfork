@@ -46,6 +46,7 @@ sdram_beat32 bridge (
     .ack(beat_ack), .rdata(beat_rdata), .busy(beat_busy),
     .line_pending_o(beat_line_pending), .line_valid_o(), .line_tag_o(), .line_data_o(), .line_pending_tag_o(),
     .wp_valid(wp_valid), .wp_addr(wp_addr), .wp_be(wp_be), .wp_data(wp_data), .wq_room(wq_room),
+    .sc_req(1'b0), .sc_addr(23'd0), .sc_urgent(1'b0), .sc_take(), .sc_wvalid(), .sc_widx(), .sc_wdata(), .sc_done(),
     .SDRAM_DQ(SDRAM_DQ), .SDRAM_A(SDRAM_A), .SDRAM_BA(SDRAM_BA),
     .SDRAM_DQML(SDRAM_DQML), .SDRAM_DQMH(SDRAM_DQMH), .SDRAM_nCS(SDRAM_nCS),
     .SDRAM_nWE(SDRAM_nWE), .SDRAM_nRAS(SDRAM_nRAS), .SDRAM_nCAS(SDRAM_nCAS),
