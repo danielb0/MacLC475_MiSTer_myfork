@@ -900,7 +900,22 @@ always_ff @(posedge clk) begin
 			logic [4:0] k;
 			src = 6'(i) + {3'b000, consume};
 			k   = 5'(i) - keep;
-			if (5'(i) < keep) begin
+			if (sh_use && i < FW) begin
+				// a redirect that loads a shadow entry: its words are the
+				// queue.  Written here, not again in the redirect's block
+				// below: Verilator 5.032 commits that later write before
+				// this one, so the head kept the old word and a DBRA's
+				// fall-through ran the wrong instruction (the hardware
+				// follows the source order; one write is clearer anyway)
+				// synthesis translate_off
+				qps[i] <= ld_p[i];
+				// synthesis translate_on
+				qw[i] <= ld_w[i];
+				qf[i] <= 1'b0; qd[i] <= 1'b0; qa[i] <= 1'b0;
+				qb[i] <= ld_b[i];
+				qs[i] <= ld_s[i];
+			end
+			else if (5'(i) < keep) begin
 				// synthesis translate_off
 				qps[i] <= qps[src[4:0]];
 				// synthesis translate_on
@@ -955,6 +970,9 @@ qpc_r <= cfl ? {tq[0], 1'b0} + {30'd0, consume_t, 1'b0} : qpc_r + {28'd0, consum
 				tqn[n[1:0]] = f3_t;
 				n = n + 3'd1;
 			end
+			// (a redirect that loads a shadow entry: its branch's target, here
+			// for the same reason as the queue's words)
+			if (sh_use) tqn[0] = ld_t;
 			for (int i = 0; i < 4; i++) tq[i] <= tqn[i];
 			tq_n <= n;
 		end
@@ -1369,20 +1387,10 @@ qpc_r <= cfl ? {tq[0], 1'b0} + {30'd0, consume_t, 1'b0} : qpc_r + {28'd0, consum
 				fpc     <= HL ? {fa[31:3], 3'b000} + 32'd8 : {fa[31:2], 2'b00} + 32'd4;
 			end
 			if (sh_use) begin
-				// the shadow entry's words are the queue (its predecode: the
-				// ring's writes, and the head)
+				// the shadow entry's words are the queue (written by the
+				// shift above; its predecode: the ring's writes, and the head)
 				cnt <= 5'(ld_n);
-				tq[0] <= ld_t;
 				tq_n  <= (ld_b != '0) ? 3'd1 : 3'd0;
-				for (int i = 0; i < FW; i++) begin
-					qw[i] <= ld_w[i];
-					qf[i] <= 1'b0; qd[i] <= 1'b0; qa[i] <= 1'b0;
-					qb[i] <= ld_b[i];
-					qs[i] <= ld_s[i];
-					// synthesis translate_off
-					qps[i] <= ld_p[i];
-					// synthesis translate_on
-				end
 			end
 			if (st == S_FILL || st == S_CI) begin
 				if (out_next) stale <= 1'b1;
