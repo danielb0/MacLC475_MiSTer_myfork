@@ -36,5 +36,6 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/cuda/m68hc05_core.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cuda/m68hc05_alu.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cuda/cuda_mcu.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cuda/cuda_board.sv
+set_global_assignment -name VERILOG_FILE rtl/se30_adb_dev.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/adb_device.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cuda/cuda_pram_host.sv
