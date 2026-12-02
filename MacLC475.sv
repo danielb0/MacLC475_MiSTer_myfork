@@ -65,7 +65,10 @@ localparam CONF_STR = {
 	"SC0,HDAVHD,Pri. disk (ID 0);",
 	"SC1,HDAVHD,Disk (ID 1);",
 	"SC4,ISOTO*CUEBINCHD,CD-ROM (ID 3);",
-`ifdef SWIM2
+`ifdef FLOPPY_SE30
+	"S6,DSKIMGIMADC4,Floppy disk;",
+	"O[18],Floppy Write Protect,Off,On;",
+`elsif SWIM2
 	"S6,DSKIMGIMADC4MO*,Floppy disk;",
 	"O[18],Floppy Write Protect,Off,On;",
 `endif
@@ -102,7 +105,9 @@ localparam CONF_STR = {
 	"P5-;",
 	"P5O[17],Swap Alt/Win keys,No,Yes;",
 `ifdef SWIM2
+`ifndef FLOPPY_SE30
 	"D0P5T[16],Retry floppy I/O;",
+`endif
 `endif
 `ifdef MACLC475_DEBUG
 	"P9,Debug;",
@@ -280,7 +285,11 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1), .VDNUM(VDNUM), .BLKSZ(2)) hps_io
 (
 	.clk_sys(clk_sys),
 	.HPS_BUS(HPS_BUS),
-`ifdef SWIM2
+`ifdef FLOPPY_SE30
+	.EXT_BUS(),
+	.sdram_sz(sdram_sz),
+	.status_menumask({14'd0, settings_pending, 1'b0}),
+`elsif SWIM2
 	.EXT_BUS(floppy_ext_bus),
 	.sdram_sz(sdram_sz),
 	.status_menumask({14'd0, settings_pending, !floppy_fault}),
@@ -1075,6 +1084,25 @@ wire [31:0] sc_wdata;
 // No reset needed, so it stays out of settings_pending.
 wire floppy_lock = status[18];
 
+`ifdef FLOPPY_SE30
+lc475_floppy floppy (
+	.clk(clk_sys), .pll_locked(pll_locked), .mac_reset_n(!reset),
+	.sel(floppy_sel), .write(floppy_write), .addr(floppy_addr),
+	.wdata(floppy_wdata), .rdata(floppy_rdata),
+	.img_mounted(img_mounted[VD_FLOPPY]), .img_size(img_size),
+	.img_readonly(img_readonly | floppy_lock),
+	.sd_lba(sd_lba[VD_FLOPPY]), .sd_rd(sd_rd[VD_FLOPPY]), .sd_wr(sd_wr[VD_FLOPPY]),
+	.sd_ack(sd_ack[VD_FLOPPY]), .sd_buff_addr(sd_buff_addr[7:0]), .sd_buff_dout(sd_buff_dout),
+	.sd_buff_wr(sd_buff_wr), .sd_buff_din(sd_buff_din[VD_FLOPPY]),
+	.sdram_sz(sdram_sz), .init(~pll_locked),
+	.cpu_req(sdr_cpu_req), .cpu_we(mem_write), .cpu_addr(sdr_cpu_addr),
+	.cpu_be(mem_be), .cpu_wdata(mem_wdata), .cpu_ack(sdr_ack), .cpu_rdata(sdr_rdata),
+	.beat_req(sdr_beat_req), .beat_we(sdr_beat_we), .beat_addr(sdr_beat_addr),
+	.beat_be(sdr_beat_be), .beat_wdata(sdr_beat_wdata), .beat_ack(sdr_beat_ack),
+	.beat_rdata(sdr_beat_rdata), .beat_busy(sdr_busy), .beat_line_pending(sdr_line_pending)
+);
+assign floppy_fault = 1'b0;
+`else
 // Guest reset drains media ownership; only PLL loss aborts the storage path.
 swim2_platform #(.CLK_HZ(SYS_CLK_HZ)) floppy (
 	.clk(clk_sys), .nreset(pll_locked), .guest_reset(reset), .init(~pll_locked),
@@ -1095,6 +1123,7 @@ swim2_platform #(.CLK_HZ(SYS_CLK_HZ)) floppy (
 	, .trace_tx(floppy_trace_tx)
 `endif
 );
+`endif
 `else
 assign sdr_beat_req = sdr_cpu_req;
 assign sdr_beat_we = mem_write;
