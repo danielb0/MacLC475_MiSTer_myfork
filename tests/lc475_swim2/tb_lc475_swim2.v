@@ -24,7 +24,13 @@
 //       5-clock pulses, the marks, the data, the CRC; underrun and overrun
 //       clearing ACTION; level changes without the IBM option; setup bit 0
 //       inverting WRDATA; setup bit 3 halving the clock
-//    9. GCR (not built yet): nothing read, /WRREQ never low
+//    9. GCR (ISM spec 5.2; the ROM's Setup $44): a GCR stream of self-sync
+//       FFs, D5 AA 96, nibbles and DE AA read through the Data register
+//       as the ROM's $40871E24 reads it - framed on the leading 1, the
+//       drive's RD pulses (both edges transitions with setup bit 5 clear)
+//       and level changes alike, 32-clock cells and 2-us cells; no errors;
+//       a GCR write: every interval 31, 63 or 94 clocks (p. 16), the bits
+//       back from them, WRDATA level changes
 //
 // The bus: one access is sel with a one-clock strobe; rw = 1 reads.
 // c16_en is tied high: one clock is one Clockin (15.6672 MHz).  The flux
@@ -228,6 +234,69 @@ module tb_lc475_swim2;
       wr(7, 8'h01); wr(6, 8'h01); rd(2);
     end
   endtask
+  // ------------------------------------------------------ GCR streams
+  reg        gbit [0:1023];
+  integer    gn, gcyc0;
+  reg [7:0]  gnib [0:4];
+  reg [63:0] gw;
+  reg        gwb [0:1023];
+  integer    ngw;
+  reg        found, glevel;
+  initial begin gnib[0] = 8'h96; gnib[1] = 8'hB5; gnib[2] = 8'hFF; gnib[3] = 8'hE7; gnib[4] = 8'h9A; end
+  task g_byte(input [7:0] v);
+    integer b2;
+    for (b2 = 7; b2 >= 0; b2 = b2 - 1) begin gbit[gn] = v[b2]; gn = gn + 1; end
+  endtask
+  task g_zero(input integer n2);
+    integer b2;
+    for (b2 = 0; b2 < n2; b2 = b2 + 1) begin gbit[gn] = 0; gn = gn + 1; end
+  endtask
+  // cell k at clock floor(k x cell/10000); a 1 an 8-clock low pulse, or a level change
+  task g_play(input integer cellx, input lvl);
+    integer i2, t0g;
+    begin
+      t0g = cyc;
+      for (i2 = 0; i2 < gn; i2 = i2 + 1) begin
+        while (cyc < t0g + (i2 * cellx) / 10000) @(posedge clk);
+        if (gbit[i2]) begin
+          if (lvl) begin #1 flux_n = !flux_n; end
+          else begin #1 flux_n = 0; repeat (8) @(posedge clk); #1 flux_n = 1; end
+        end
+      end
+      #1 flux_n = 1;
+    end
+  endtask
+  // the ROM's GCR read ($40871E24): arm, then bytes through Data; find D5
+  // AA 96, then the nibbles and DE AA must follow
+  reg [7:0] gr [0:255];
+  integer   ngr;
+  task gcr_read(input integer cellx, input lvl);
+    integer j2;
+    begin
+      ngr = 0;
+      fork
+        g_play(cellx, lvl);
+        begin
+          rd(2); wr(6, 8'h18); wr(7, 8'h01); wr(6, 8'h01); rd(2); wr(7, 8'h08);
+          j2 = cyc;
+          while (cyc - j2 < (gn + 8) * cellx / 10000 && ngr < 256) begin
+            rd(7);
+            if (q[7]) begin rd(0); gr[ngr] = q; ngr = ngr + 1; end
+          end
+        end
+      join
+      found = 0; bad = 0;
+      for (j2 = 0; j2 + 12 <= ngr && !found; j2 = j2 + 1)
+        if (gr[j2] == 8'hD5 && gr[j2+1] == 8'hAA && gr[j2+2] == 8'h96) begin
+          found = 1;
+          for (k = 0; k < 5; k = k + 1) if (gr[j2+3+k] != gnib[k]) bad = bad + 1;
+          if (gr[j2+8] != 8'hDE || gr[j2+9] != 8'hAA) bad = bad + 1;
+        end
+      wr(6, 8'h08);
+    end
+  endtask
+  integer k;
+
   reg  [7:0] dfield [0:511];
   reg [15:0] wcrc;
   integer    m0, t_act, i, k2, b, bad, cls, n;
@@ -298,9 +367,9 @@ module tb_lc475_swim2;
     ism_band(31, 55, cls); check(cls == 4, "55: 4 units", cls, 4);
     ism_band(31, 71, cls); check(cls == 4 && er == 0, "71: 4 units", cls, 4);
     ism_band(31, 72, cls); check(cls == 7 && er == 0, "72: too long, hunting: no error", cls, 7);
-    ism_band(47, 39, cls); check(cls == 2, "after a 3-unit cell, the same: 39 2 units", cls, 2);
+    ism_band(47, 39, cls); check(cls == 2, "after a 3-unit cellx, the same: 39 2 units", cls, 2);
     ism_band(47, 40, cls); check(cls == 3, "  40: 3 units", cls, 3);
-    ism_band(63, 55, cls); check(cls == 4, "after a 4-unit cell: 55 4 units", cls, 4);
+    ism_band(63, 55, cls); check(cls == 4, "after a 4-unit cellx: 55 4 units", cls, 4);
 
     // ---- 7. the CSM, the fields, the FIFO
     $display("---- 7. the CSM, field reads, CRC, the FIFO and errors");
@@ -536,19 +605,50 @@ module tb_lc475_swim2;
     check(ntr > 20 && tr[1] - tr[0] == 62 && pw_bad == 0, "setup bit 3: intervals 62 clocks, pulses 10", tr[1] - tr[0], 62);
     rd(2);
 
-    // ---- 9. GCR, not built
-    $display("---- 9. GCR mode (not built)");
-    wr(5, 8'h24);
-    m_clear; m_byte(8'h4E, 0); m_zeros(65); m_byte(8'hA1, 1); m_byte(8'hFE, 0); m_byte(8'h4E, 0);
-    ism_arm; m_play; repeat (40) @(posedge clk);
-    rd(7); hs = q;
-    check(hs[7] == 0, "setup bit 2: the MFM read path pushes nothing", hs, 8'h00);
-    wr(6, 8'h18);
-    wr(5, 8'h60);
-    iw_arm; wr(0, 8'hFF); wr(0, 8'hFF); wr(7, 8'h08); @(posedge clk); #1;
-    check(wrreq_n == 1, "setup bit 6: /WRREQ stays high", wrreq_n, 1);
-    wr(6, 8'h18);
+    // ---- 9. GCR
+    $display("---- 9. GCR (ISM spec 5.2, ERS pp. 16-17)");
+    // the stream: 5 self-sync groups (FF then 00), D5 AA 96, nibbles, DE AA
+    gn = 0;
+    for (k2 = 0; k2 < 6; k2 = k2 + 1) begin g_byte(8'hFF); g_zero(2); end
+    g_byte(8'hD5); g_byte(8'hAA); g_byte(8'h96);
+    for (k2 = 0; k2 < 5; k2 = k2 + 1) g_byte(gnib[k2]);
+    g_byte(8'hDE); g_byte(8'hAA); g_byte(8'hFF); g_byte(8'hFF);
+    wr(5, 8'h44);                                        // the ROM's GCR setup
+    gcr_read(320000, 0); check(bad == 0 && found, "32-clock cells, RD pulses: D5 AA 96, five nibbles, DE AA, framed", bad, 0);
+    rd(2); er = q; check(er == 0, "  no error", er, 0);
+    gcr_read(313344, 0); check(bad == 0 && found, "2-us cells (31.33 clocks), RD pulses", bad, 0);
+    gcr_read(313344, 1); check(bad == 0 && found, "2-us cells, RD level changes", bad, 0);
+    gcr_read(300000, 0); check(bad == 0 && found, "cells 4 % fast (30 clocks)", bad, 0);
+    gcr_read(340000, 0); check(bad == 0 && found, "cells 6 % slow (34 clocks)", bad, 0);
+    wr(6, 8'h18); rd(2);
 
+    // a GCR write: the bits back from the intervals
+    ibm = 0; inv = 0; ntr = 0; n_edges = 0;
+    iw_arm;
+    wr(0, 8'hFF); wr(0, 8'hD5);
+    #1 tlog = 1;
+    wr(7, 8'h08);
+    iw_byte(0, 8'hAA); iw_byte(0, 8'h96); iw_byte(0, 8'hB5); iw_byte(0, 8'h9A); iw_byte(0, 8'hDE);
+    iw_byte(0, 8'hAA); iw_byte(0, 8'hFF); iw_byte(0, 8'hFF); iw_byte(0, 8'hFF); iw_byte(0, 8'hFF);
+    wr(6, 8'h18);
+    #1 tlog = 0;
+    rd(2); er = q;
+    bad = 0; ngw = 0;
+    for (k2 = 1; k2 < ntr; k2 = k2 + 1) begin
+      b = tr[k2] - tr[k2-1];
+      if (b == 31)      begin gwb[ngw] = 1; ngw = ngw + 1; end
+      else if (b == 63) begin gwb[ngw] = 0; gwb[ngw+1] = 1; ngw = ngw + 2; end
+      else if (b == 94) begin gwb[ngw] = 0; gwb[ngw+1] = 0; gwb[ngw+2] = 1; ngw = ngw + 3; end
+      else bad = bad + 1;
+    end
+    gw = 0;
+    for (k2 = 0; k2 < 55; k2 = k2 + 1) gw = {gw[62:0], (k2 < ngw) ? gwb[k2] : 1'b0};
+    check(bad == 0 && ngw >= 55, "setup $44 writing: every interval 31, 63 or 94 clocks", bad, 0);
+    // the first transition is FF's first 1; the bits after it are FF's other 7, then D5 AA 96 B5 9A DE (the
+    // last bytes' bits may still be in flight when write mode ends)
+    check(gw[54:0] == {7'h7F, 48'hD5AA96B59ADE}, "  the bits: FF D5 AA 96 B5 9A DE, MSB first", gw[54:0], {7'h7F, 48'hD5AA96B59ADE});
+    check(er == 0 && n_edges == ntr, "  no error; WRDATA level changes (setup bit 5 clear)", er, 0);
+    rd(2);
     if (fails == 0) $display("==== PASS: %0d checks", checks);
     else            $display("==== FAIL: %0d of %0d checks", fails, checks);
     $finish;

@@ -60,13 +60,41 @@
 //   count the drive records (se30_swim's reasoning, plan 5.16.3 item 8);
 //   the nibbles are stored and read back.
 //
-// GCR (setup bits 2 and 6; pp. 3, 8, 16-17) - NOT BUILT YET
-//   The ERS gives GCR's windows (15-47, 48-78, 79-110 clocks: 2, 4, 6 us)
-//   and written cells (31, 63, 94 clocks) but not how GCR bytes are framed
-//   into the FIFO or what a mark is in GCR ("in a manner currently being
-//   used by the PIC in Zone 5", p. 3).  That waits on the LC 475 ROM's
-//   driver.  Until then, in GCR mode the read path pushes nothing and the
-//   write path takes nothing and never lowers /WRREQ.
+// GCR (setup bits 2 and 6; pp. 3, 8, 16-17; the ISM ASIC spec 5.2)
+//   The ERS gives GCR's windows and written cells; the ISM spec, whose
+//   GCR mode the SWIM2's is ("an ISM like machine with windows set for GCR
+//   cells", p. 3), gives the rest.  The LC 475 ROM uses it: Setup $44 for
+//   a GCR disk ($40871CB8), the address field read at $40871E24 through
+//   the Data register, matching D5 AA 96 byte by byte and de-nibblizing
+//   each byte by value - so the bytes arrive framed as GCR nibbles.
+//   Reading (setup bit 2): "the Correction State Machine is always set to
+//   the 1 1 1 state ... everything will always get passed on to the Shift
+//   Register", the cells resolved by the windows - in clocks 15-47 a
+//   2-us cell, 48-78 a 4, 79-110 a 6 (p. 17) - and "since the Trans-Space
+//   data is actually the same as the GCR data", 1, 01 and 001 straight
+//   into the shift register, MSB first.  "Every time that the high bit in
+//   the shift register becomes a 1, the shift register will transfer the
+//   byte of data into the FIFO and will clear all its bits to zero" (5.2):
+//   that is the sync to the self-sync FFs.  A transition below 15 shifts
+//   nothing: so a drive's RD pulse, both of whose edges are transitions
+//   with setup bit 5 clear (the ROM's $44: "transitions", User's Ref p.
+//   21), reads as one transition - the trailing edge to the next leading
+//   one is 8 clocks short of the interval and inside the same window.
+//   OUR READING: beyond 110 clocks, 0001 (no GCR byte has three zeros
+//   running; the framing drops leading zeros).  No cell errors and no
+//   overrun: "Errors on reads only function in MFM mode after the mark
+//   byte is found" (p. 5).  No marks, no CRC.
+//   Writing (setup bit 6, "GCR data writes"; the ISM's trans-space
+//   bypass): each bit of the FIFO's bytes, MSB first, is a cell; a 1
+//   ends with a transition (User's Ref p. 18: "the output pulses are
+//   generated directly from the data").  The cells per the ERS (p. 16),
+//   with setup bit 2's GCR time base: 31, 63 and 94 clocks from one
+//   transition to the next for 1, 01 and 001 (2, 4 and 6 us of 15.667
+//   MHz, rounded).  OUR READING: a 1 is 31 clocks, the first 0 after a
+//   transition 32 and later ones 31, which makes exactly those three.
+//   The bypass alone (bit 6 without bit 2) gives the MFM time base's 31
+//   and 16; bit 2 alone keeps the trans-space machine with GCR times.
+//   Mark and CRC entries are sent as their bytes' bits.
 //
 // THE PINS (p. 21)
 //   ph_out/ph_oe: Phase0-3 and their directions (p. 7: on reset, all
@@ -121,6 +149,7 @@ module lc475_swim2 #(
   // the fixed windows (p. 17) and written cells (p. 16), in clocks
   localparam [7:0] R_MIN = 8'd23, R_B3 = 8'd40, R_B4 = 8'd55, R_MAX = 8'd71;
   localparam [7:0] W_T1 = 8'd31, W_T0 = 8'd16;
+  localparam [7:0] G_MIN = 8'd15, G_4 = 8'd48, G_6 = 8'd79, G_MAX = 8'd110;
   localparam [2:0] W_PULSE = 3'd5;
 
   reg  [3:0] ph_lvl, ph_dir;
@@ -166,7 +195,9 @@ module lc475_swim2 #(
 
   // ------------------------------------------------- the MFM read path
   wire        r_mode   = !mode[4];
-  wire        r_act    = r_mode && mode[3] && !gcr_r;
+  wire        r_on     = r_mode && mode[3];                  // ACTION, reading
+  wire        r_act    = r_on && !gcr_r;                     // ... MFM
+  wire        g_act    = r_on && gcr_r;                      // ... GCR
   reg         rdd_s;                                         // RDDATA at the last clock
   wire        tr       = cen && (setup[5] ? (rddata && !rdd_s) : (rddata != rdd_s));
   reg   [7:0] tc;                                            // clocks since the last transition, less one
@@ -222,13 +253,33 @@ module lc475_swim2 #(
   wire        f_push  = cell_ok && ccls != 3'd0 && done && !mode[0] &&
                         (csm == C_LOCK || (csm == C_MARK && is_mark));
 
+  // ------------------------------------------------- the GCR read path
+  // the cell's bits: 1, 01, 001 (0001 beyond the windows, ours); none
+  // below 15.  MSB first; a byte when a 1 reaches bit 7, then cleared.
+  reg   [7:0] gsr;
+  wire  [2:0] gnb   = (ivl < G_MIN) ? 3'd0 : (ivl < G_4) ? 3'd1 : (ivl < G_6) ? 3'd2 :
+                      (ivl <= G_MAX) ? 3'd3 : 3'd4;
+  reg   [7:0] g_sr_n, g_byte;
+  reg         g_done;
+  integer     gi;
+  always @* begin
+    g_sr_n = gsr; g_byte = 8'h00; g_done = 1'b0;
+    for (gi = 0; gi < 4; gi = gi + 1)
+      if (gi < gnb) begin
+        g_sr_n = {g_sr_n[6:0], gi == gnb - 1};
+        if (g_sr_n[7]) begin g_done = 1'b1; g_byte = g_sr_n; g_sr_n = 8'h00; end
+      end
+  end
+  wire        g_cell = g_act && have_t && tr;
+  wire        g_push = g_cell && g_done && !mode[0];
+
   // ------------------------------------------------ the MFM write path
-  wire        iw_on   = MFM_WRITE && mode[4] && mode[3] && !gcr_w;
-  wire        w_push  = MFM_WRITE && wr_a && mode[4] && !mode[0] && !gcr_w &&
+  wire        iw_on   = MFM_WRITE && mode[4] && mode[3];
+  wire        w_push  = MFM_WRITE && wr_a && mode[4] && !mode[0] &&
                         (rs == 3'd0 || rs == 3'd1 || (rs == 3'd2 && mode[3]));
   wire        w_mk    = (rs == 3'd1);
   wire        w_crc   = (rs == 3'd2);
-  wire        iw_go   = MFM_WRITE && wr_a && rs == 3'd7 && wdata[3] && !gcr_w &&
+  wire        iw_go   = MFM_WRITE && wr_a && rs == 3'd7 && wdata[3] &&
                         !mode[3] && (mode[4] || wdata[4]);   // ACTION set in write mode
   reg  [15:0] wsr16;
   reg   [4:0] wn;
@@ -259,7 +310,14 @@ module lc475_swim2 #(
       default: tks = 3'b100;
     endcase
   endfunction
-  wire  [2:0] a_t  = iw_go ? tks(1'b0, 1'b0, f_b0[7], f_b0[6], f_m0) : tks(wh1, wcur, wnxt, wb, wmk_n);
+  // setup bit 6 bypasses the trans-space machine: the bit is the token
+  wire  [2:0] a_t  = gcr_w ? {iw_go ? f_b0[7] : wnxt, 2'b00} :
+                     iw_go ? tks(1'b0, 1'b0, f_b0[7], f_b0[6], f_m0) : tks(wh1, wcur, wnxt, wb, wmk_n);
+  // a 0 token's clocks: 16 (MFM time base), or with setup bit 2 32 for the
+  // first since a transition and 31 after it
+  reg         wz;                                            // a 0 token since the last 1
+  wire  [7:0] t0_go  = gcr_r ? 8'd32 : W_T0;
+  wire  [7:0] t0_now = gcr_r ? (wz ? 8'd31 : 8'd32) : W_T0;
   wire        w_tog = tk_end && wtok;
 
   wire  [7:0] rc_err  = {2'b00,
@@ -274,17 +332,17 @@ module lc475_swim2 #(
                          1'b0,
                          w_unr};                                              // 0 empty while writing
   wire  [7:0] all_err = rc_err | wc_err;
-  wire        fp   = f_push || w_push;
+  wire        fp   = f_push || g_push || w_push;
   wire        fo   = f_pop  || w_in;
-  wire  [7:0] fd_b = w_push ? wdata : done_b;
-  wire        fd_m = w_push ? w_mk  : done_m;
-  wire        fd_c = w_push ? w_crc : done_c;
+  wire  [7:0] fd_b = w_push ? wdata : g_push ? g_byte : done_b;
+  wire        fd_m = w_push ? w_mk  : !g_push && done_m;
+  wire        fd_c = w_push ? w_crc : !g_push && done_c;
 
   always @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
       wsr16 <= 0; wn <= 0; wisc <= 0; wmk <= 0; wpmk <= 0; wcrc <= 16'hFFFF;
       wh2 <= 0; wh1 <= 0; wcur <= 0; wnxt <= 0; wmk_c <= 0; wmk_n <= 0;
-      wtok <= 0; wtok2 <= 0; wtok2v <= 0; tcnt <= 0; wrd_m <= 0; wpul <= 0;
+      wtok <= 0; wtok2 <= 0; wtok2v <= 0; tcnt <= 0; wrd_m <= 0; wpul <= 0; wz <= 0;
     end else begin
       if (cen && wpul != 0) wpul <= wpul - 1'b1;
       if (w_tog) begin wrd_m <= !wrd_m; wpul <= W_PULSE; end
@@ -294,14 +352,14 @@ module lc475_swim2 #(
         wsr16 <= {f_b0[5:0], 10'd0}; wn <= 5'd6; wisc <= 0; wmk <= f_m0; wpmk <= f_m0;
         wcrc <= crc1(crc1((f_m0 && !wpmk) ? 16'hFFFF : wcrc, f_b0[7]), f_b0[6]);
         wtok <= a_t[2]; wtok2 <= a_t[1]; wtok2v <= a_t[0];
-        tcnt <= a_t[2] ? W_T1 : W_T0;
+        tcnt <= a_t[2] ? W_T1 : t0_go; wz <= !a_t[2];
       end else if (!iw_on) begin
         wtok <= 0; wtok2 <= 0; wn <= 0;
       end else if (cen) begin
         if (!tk_end) tcnt <= tcnt_n;
         else if (wtok2) begin
           wtok <= wtok2v; wtok2 <= 0;
-          tcnt <= wtok2v ? W_T1 : W_T0;
+          tcnt <= wtok2v ? W_T1 : t0_now; wz <= !wtok2v;
         end else begin
           wh2 <= wh1; wh1 <= wcur; wcur <= wnxt; wnxt <= wb; wmk_c <= wmk_n; wmk_n <= wb_mk;
           if (!wb_isc) wcrc <= crc1(crc_b0, wb);
@@ -312,7 +370,7 @@ module lc475_swim2 #(
             wn <= in_crc ? 5'd15 : 5'd7;
           end
           wtok <= a_t[2]; wtok2 <= a_t[1]; wtok2v <= a_t[0];
-          tcnt <= a_t[2] ? W_T1 : W_T0;
+          tcnt <= a_t[2] ? W_T1 : t0_now; wz <= !a_t[2];
         end
       end
     end
@@ -320,7 +378,7 @@ module lc475_swim2 #(
 
   always @(posedge clk or negedge reset_n) begin
     if (!reset_n) begin
-      cdiv <= 0; rdd_s <= 1; tc <= 8'hFE; have_t <= 0; wide_done <= 0;
+      gsr <= 0; cdiv <= 0; rdd_s <= 1; tc <= 8'hFE; have_t <= 0; wide_done <= 0;
       csm <= C_IDLE; nmin <= 0; ref_d <= 0; asr <= 0; acnt <= 0; amark <= 0; rcrc <= 16'hFFFF;
       f_b0 <= 0; f_b1 <= 0; f_m0 <= 0; f_m1 <= 0; f_c0 <= 0; f_c1 <= 0; f_n <= 0;
     end else begin
@@ -328,7 +386,9 @@ module lc475_swim2 #(
       if (cen) rdd_s <= rddata;
       if (cen) tc <= tr ? 8'd0 : (tc == 8'hFE ? tc : tc + 8'd1);
 
-      if (!r_act) begin
+      if (!g_act) gsr <= 8'h00;
+      else if (g_cell) gsr <= g_sr_n;
+      if (!r_on) begin
         csm <= C_IDLE; have_t <= 0; wide_done <= 0; acnt <= 0; amark <= 0;
       end else begin
         if (wide_now) begin
